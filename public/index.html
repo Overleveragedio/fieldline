@@ -1764,6 +1764,13 @@
   .sx-built ul { list-style: none; display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px; margin-top: 4px; }
   .sx-built li { position: relative; padding-left: 14px; font-family: var(--body); font-size: 13.5px; color: var(--text); line-height: 1.3; }
   .sx-built li::before { content: ''; position: absolute; left: 0; top: 0.45em; width: 6px; height: 6px; border-radius: 2px; background: var(--amber); opacity: 0.75; }
+  .sx-showcase { margin-top: 36px; }
+  .sx-showcase canvas { display: block; width: 100%; height: 280px; cursor: crosshair; touch-action: pan-y; }
+  .sx-showcase-cap { display: flex; flex-direction: column; align-items: center; gap: 10px; margin-top: 6px; }
+  .sx-showcase-cap #pvfLabel { font-family: var(--mono); font-size: 11px; letter-spacing: 0.18em; text-transform: uppercase; color: var(--text-dim); min-height: 14px; }
+  .sx-dots { display: flex; gap: 8px; }
+  .sx-dots button { width: 7px; height: 7px; padding: 0; border: none; border-radius: 2px; background: var(--border-bright); cursor: pointer; transition: background .2s, transform .2s; }
+  .sx-dots button.on { background: var(--amber); transform: scale(1.25); }
 
   @media (max-width: 640px) {
     .sx-hero { padding-top: 32px; }
@@ -1778,6 +1785,7 @@
     .sx-photo { margin-left: 0; }
     .sx-steps { grid-template-columns: 1fr; gap: 14px; }
     .sx-more { grid-template-columns: 1fr; }
+    .sx-showcase canvas { height: 220px; }
     .sx-takeoff { flex-wrap: wrap; align-items: flex-start; }
     .sx-tk-text { flex-basis: calc(100% - 60px); }
     .sx-tk-btn { margin-left: 60px; }
@@ -2034,6 +2042,14 @@
           <li>Water &amp; wastewater</li>
           <li>Power generation</li>
         </ul>
+      </div>
+    </div>
+
+    <div class="sx-showcase">
+      <canvas id="pvfCanvas" aria-label="Animated pixel renderings of pipe fittings and valves" role="img"></canvas>
+      <div class="sx-showcase-cap">
+        <span id="pvfLabel"></span>
+        <span class="sx-dots" id="pvfDots"></span>
       </div>
     </div>
   </section>
@@ -3157,5 +3173,6 @@ document.getElementById('loginModal').addEventListener('click', e => {
   if (e.target === e.currentTarget) closeLoginModal();
 });
 </script>
+<script src="/pvf-showcase.js" defer></script>
 </body>
 </html>
