@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="robots" content="noindex" />
+<title>SearchToSupply — Usage Dashboard</title>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500&family=Barlow:wght@400;500&display=swap" rel="stylesheet" />
+<style>
+  :root {
+    --bg: #ffffff; --surface: #f5f7fa; --border: #dce1e8;
+    --blue: #1a5fb4; --blue-soft: rgba(26,95,180,0.08);
+    --text: #3a4250; --text-dim: #6b7685; --text-bright: #1a1f2b;
+    --mono: 'IBM Plex Mono', monospace; --display: 'Barlow Condensed', sans-serif; --body: 'Barlow', sans-serif;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: var(--surface); color: var(--text); font-family: var(--body); min-height: 100vh; }
+  header { background: var(--bg); border-bottom: 1px solid var(--border); padding: 16px 32px; display: flex; align-items: center; justify-content: space-between; }
+  .logo { font-family: var(--display); font-size: 22px; font-weight: 700; color: var(--text-bright); letter-spacing: 0.02em; }
+  .logo span { color: var(--blue); }
+  .sub { font-family: var(--mono); font-size: 11px; color: var(--text-dim); letter-spacing: 0.08em; text-transform: uppercase; }
+  main { max-width: 1180px; margin: 0 auto; padding: 28px 32px 60px; }
+  .btn { font-family: var(--mono); font-size: 11px; letter-spacing: 0.06em; padding: 8px 14px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--text); cursor: pointer; }
+  .btn.primary { background: var(--blue); color: #fff; border-color: var(--blue); }
+
+  /* login */
+  .login { max-width: 380px; margin: 12vh auto; background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 28px; }
+  .login h2 { font-family: var(--display); font-size: 22px; color: var(--text-bright); margin-bottom: 6px; }
+  .login p { font-size: 13px; color: var(--text-dim); margin-bottom: 16px; }
+  .login input { width: 100%; font-family: var(--mono); font-size: 13px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 6px; margin-bottom: 12px; }
+  .err { color: #c0392b; font-family: var(--mono); font-size: 12px; margin-top: 8px; min-height: 16px; }
+
+  /* tiles */
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 14px; margin-bottom: 18px; }
+  .tile { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 16px 18px; }
+  .tile .k { font-family: var(--mono); font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--text-dim); }
+  .tile .v { font-family: var(--display); font-size: 34px; font-weight: 600; color: var(--text-bright); margin-top: 4px; line-height: 1; }
+  .tile .d { font-size: 12px; color: var(--text-dim); margin-top: 6px; }
+
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 14px; }
+  @media (max-width: 860px) { .grid2 { grid-template-columns: 1fr; } }
+  .card { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 18px 20px; margin-bottom: 14px; }
+  .card h3 { font-family: var(--display); font-size: 17px; font-weight: 600; color: var(--text-bright); letter-spacing: 0.02em; }
+  .card .hint { font-size: 12px; color: var(--text-dim); margin: 2px 0 14px; }
+  .empty { font-family: var(--mono); font-size: 12px; color: var(--text-dim); padding: 18px 0; }
+
+  /* daily columns */
+  .cols { position: relative; height: 180px; display: flex; align-items: flex-end; gap: 2px; border-bottom: 1px solid var(--border); padding-top: 8px; }
+  .col { flex: 1; position: relative; height: 100%; display: flex; align-items: flex-end; cursor: default; }
+  .col .bar { width: 100%; background: var(--blue); border-radius: 4px 4px 0 0; }
+  .col:hover .bar { opacity: 0.8; }
+  .axis { display: flex; justify-content: space-between; font-family: var(--mono); font-size: 10px; color: var(--text-dim); margin-top: 6px; }
+  .tip { position: fixed; pointer-events: none; background: var(--text-bright); color: #fff; font-family: var(--mono); font-size: 11px; padding: 6px 9px; border-radius: 5px; display: none; z-index: 10; white-space: nowrap; }
+
+  /* bar lists */
+  .bl { display: grid; grid-template-columns: minmax(120px, 42%) 1fr 44px; align-items: center; gap: 8px 10px; }
+  .bl .lab { font-size: 13px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bl .track { height: 10px; }
+  .bl .fill { height: 100%; background: var(--blue); border-radius: 0 4px 4px 0; min-width: 2px; }
+  .bl .num { font-family: var(--mono); font-size: 12px; color: var(--text-bright); text-align: right; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { text-align: left; font-family: var(--mono); font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-dim); font-weight: 500; padding: 8px 8px; border-bottom: 1px solid var(--border); }
+  td { padding: 8px 8px; border-bottom: 1px solid var(--surface); vertical-align: top; }
+  td.mono { font-family: var(--mono); font-size: 12px; white-space: nowrap; }
+  .pill { font-family: var(--mono); font-size: 10px; padding: 2px 7px; border-radius: 4px; background: var(--blue-soft); color: var(--blue); }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <div class="logo">Search<span>To</span>Supply</div>
+    <div class="sub">Usage dashboard</div>
+  </div>
+  <div id="hdrActions" class="hidden">
+    <span class="sub" id="updated" style="margin-right:12px"></span>
+    <button class="btn" onclick="load()">Refresh</button>
+    <button class="btn" onclick="logout()">Sign out</button>
+  </div>
+</header>
+
+<div id="loginView" class="login">
+  <h2>Admin sign-in</h2>
+  <p>Enter the admin token set as <code>ADMIN_TOKEN</code> on the server.</p>
+  <input id="tokenInput" type="password" placeholder="Admin token" autocomplete="current-password" />
+  <button class="btn primary" onclick="signIn()">Sign in</button>
+  <div class="err" id="loginErr"></div>
+</div>
+
+<main id="dash" class="hidden">
+  <div class="tiles" id="tiles"></div>
+
+  <div class="card">
+    <h3>Searches per day</h3>
+    <div class="hint">Last 30 days · hover a bar for the count</div>
+    <div id="daily"></div>
+  </div>
+
+  <div class="grid2">
+    <div class="card"><h3>Searches by region</h3><div class="hint">Where customers are searching from (selected region)</div><div id="byRegion"></div></div>
+    <div class="card"><h3>Quote requests by Westlund branch</h3><div class="hint">"Request a quote" clicks, routed to the nearest branch</div><div id="quotesByBranch"></div></div>
+  </div>
+
+  <div class="grid2">
+    <div class="card"><h3>Most-searched part numbers</h3><div class="hint">Demand signal — what customers look for most</div><div id="topParts"></div></div>
+    <div class="card"><h3>Search type</h3><div class="hint">Category chosen, plus nameplate photos and drawing takeoffs</div><div id="byCategory"></div></div>
+  </div>
+
+  <div class="card">
+    <h3>Recent searches</h3>
+    <div class="hint">Latest 25 · visitor IPs are not shown</div>
+    <div id="recent"></div>
+  </div>
+</main>
+
+<div class="tip" id="tip"></div>
+
+<script>
+const KEY = 'sts_admin_token';
+let token = '';
+try { token = sessionStorage.getItem(KEY) || ''; } catch {}
+
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const n = (v) => Number(v || 0);
+const fmt = (v) => n(v).toLocaleString('en-CA');
+const catName = (c) => ({ valves: 'Valves', 'Valves': 'Valves', 'Pipe & Fittings': 'Pipe & Fittings', image: 'Nameplate photo', takeoff: 'Drawing takeoff' }[c] || c);
+
+function signIn() {
+  token = document.getElementById('tokenInput').value.trim();
+  try { sessionStorage.setItem(KEY, token); } catch {}
+  load();
+}
+function logout() {
+  token = '';
+  try { sessionStorage.removeItem(KEY); } catch {}
+  document.getElementById('dash').classList.add('hidden');
+  document.getElementById('hdrActions').classList.add('hidden');
+  document.getElementById('loginView').classList.remove('hidden');
+}
+document.getElementById('tokenInput').addEventListener('keydown', e => { if (e.key === 'Enter') signIn(); });
+
+async function load() {
+  const errEl = document.getElementById('loginErr');
+  errEl.textContent = '';
+  if (!token) return;
+  try {
+    const r = await fetch('/api/admin/stats', { headers: { 'x-admin-token': token } });
+    if (r.status === 401) { logout(); errEl.textContent = 'That token was not accepted.'; return; }
+    if (r.status === 404) { logout(); errEl.textContent = 'Admin dashboard is not enabled on the server.'; return; }
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    render(await r.json());
+    document.getElementById('loginView').classList.add('hidden');
+    document.getElementById('dash').classList.remove('hidden');
+    document.getElementById('hdrActions').classList.remove('hidden');
+    document.getElementById('updated').textContent = 'Updated ' + new Date().toLocaleTimeString('en-CA', { hour: '2-digit', minute: '2-digit' });
+  } catch (e) {
+    errEl.textContent = 'Could not load stats: ' + e.message;
+  }
+}
+
+function render(s) {
+  const t = s.totals || {};
+  const cacheRate = n(t.all_time) ? Math.round(100 * n(t.cached) / n(t.all_time)) : 0;
+  const quoteRate = n(t.all_time) ? (100 * n(s.quotes?.all_time) / n(t.all_time)).toFixed(1) : '0.0';
+  document.getElementById('tiles').innerHTML = [
+    ['Searches (all time)', fmt(t.all_time), `${fmt(t.last_7d)} in the last 7 days`],
+    ['Today', fmt(t.today), 'Since midnight (server time)'],
+    ['Unique visitors', fmt(t.unique_visitors), 'Distinct IPs, all time'],
+    ['Quote requests', fmt(s.quotes?.all_time), `${quoteRate}% of searches · ${fmt(s.quotes?.last_7d)} this week`],
+    ['Instant (cached)', cacheRate + '%', 'Searches answered from saved results'],
+    ['Drawing takeoffs', fmt(s.takeoffs), 'BOM extractions run'],
+  ].map(([k, v, d]) => `<div class="tile"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div><div class="d">${esc(d)}</div></div>`).join('');
+
+  renderDaily(s.daily || []);
+  barList('byRegion', s.byRegion);
+  barList('quotesByBranch', s.quotesByBranch, 'No quote requests yet.');
+  barList('topParts', s.topParts);
+  barList('byCategory', (s.byCategory || []).map(r => ({ ...r, label: catName(r.label) })));
+
+  const rec = s.recent || [];
+  document.getElementById('recent').innerHTML = rec.length ? `<table>
+    <thead><tr><th>When (UTC)</th><th>Search</th><th>Type</th><th>Region</th><th></th></tr></thead>
+    <tbody>${rec.map(r => `<tr>
+      <td class="mono">${esc(String(r.created_at).slice(0, 16))}</td>
+      <td>${esc(r.query)}</td>
+      <td>${esc(catName(r.category) || '—')}</td>
+      <td>${esc(r.region || '—')}</td>
+      <td>${r.cached ? '<span class="pill">INSTANT</span>' : ''}</td>
+    </tr>`).join('')}</tbody></table>` : '<div class="empty">No searches yet.</div>';
+}
+
+function renderDaily(rows) {
+  const el = document.getElementById('daily');
+  // fill the last 30 days so gaps show as zero
+  const map = Object.fromEntries(rows.map(r => [r.day, n(r.n)]));
+  const days = [];
+  for (let i = 29; i >= 0; i--) {
+    const d = new Date(Date.now() - i * 86400000).toISOString().slice(0, 10);
+    days.push({ day: d, n: map[d] || 0 });
+  }
+  const max = Math.max(1, ...days.map(d => d.n));
+  el.innerHTML = `<div class="cols">${days.map(d =>
+      `<div class="col" data-tip="${esc(d.day)} · ${d.n} search${d.n === 1 ? '' : 'es'}"><div class="bar" style="height:${d.n ? Math.max(2, 100 * d.n / max) : 0}%"></div></div>`
+    ).join('')}</div>
+    <div class="axis"><span>${days[0].day}</span><span>peak ${max}/day</span><span>${days[29].day}</span></div>`;
+}
+
+function barList(id, rows, emptyMsg) {
+  const el = document.getElementById(id);
+  rows = rows || [];
+  if (!rows.length) { el.innerHTML = `<div class="empty">${esc(emptyMsg || 'No data yet.')}</div>`; return; }
+  const max = Math.max(1, ...rows.map(r => n(r.n)));
+  el.innerHTML = `<div class="bl">${rows.map(r => `
+    <div class="lab" title="${esc(r.label)}">${esc(r.label)}</div>
+    <div class="track" data-tip="${esc(r.label)} · ${fmt(r.n)}"><div class="fill" style="width:${100 * n(r.n) / max}%"></div></div>
+    <div class="num">${fmt(r.n)}</div>`).join('')}</div>`;
+}
+
+// hover tooltip for any element with data-tip
+const tip = document.getElementById('tip');
+document.addEventListener('mousemove', e => {
+  const t = e.target.closest('[data-tip]');
+  if (!t) { tip.style.display = 'none'; return; }
+  tip.textContent = t.getAttribute('data-tip');
+  tip.style.display = 'block';
+  tip.style.left = Math.min(e.clientX + 12, window.innerWidth - tip.offsetWidth - 8) + 'px';
+  tip.style.top = (e.clientY - 34) + 'px';
+});
+
+if (token) load();
+</script>
+</body>
+</html>

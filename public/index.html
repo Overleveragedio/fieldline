@@ -1111,6 +1111,33 @@
 
   .error-panel.visible { display: block; }
 
+  .result-note {
+    font-family: var(--mono);
+    font-size: 11px;
+    letter-spacing: 0.04em;
+    padding: 8px 14px;
+    border-radius: 6px;
+    margin-bottom: 14px;
+  }
+  .result-note.info { background: var(--amber-glow); border: 1px solid var(--amber-dim); color: var(--amber); }
+  .result-note.warn { background: rgba(230,126,34,0.08); border: 1px solid rgba(230,126,34,0.35); color: #b9661d; }
+
+  .quote-btn {
+    display: inline-block;
+    margin-top: 12px;
+    padding: 8px 14px;
+    border-radius: 6px;
+    background: var(--amber);
+    color: #fff !important;
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0.08em;
+    text-decoration: none !important;
+    transition: opacity 0.2s ease;
+  }
+  .quote-btn:hover { opacity: 0.88; }
+
   /* History sidebar */
   .history-bar {
     display: flex;
@@ -2564,6 +2591,47 @@ function getWestlundForRegion(region) {
   return WESTLUND_LOCATIONS[region] || DEFAULT_WESTLUND;
 }
 
+// ─── RESULT NOTES / QUOTE REQUESTS ──────────────────────────────────────────
+function showResultNote(container, text, kind) {
+  const note = document.createElement('div');
+  note.className = `result-note ${kind}`;
+  note.textContent = text;
+  container.prepend(note);
+}
+
+function fmtAge(min) {
+  if (min == null || min < 1) return 'just now';
+  if (min < 60) return `${min} min ago`;
+  if (min < 1440) return `${Math.round(min / 60)} h ago`;
+  return `${Math.round(min / 1440)} day(s) ago`;
+}
+
+function buildQuoteMailto(branch, data, region) {
+  const id = data.identified || {};
+  const specs = (data.specs || []).slice(0, 8).map(sp => `- ${sp.key}: ${sp.value}`).join('\n');
+  const subject = `Quote request: ${[id.manufacturer, id.model].filter(Boolean).join(' ') || 'industrial component'}`;
+  let body = `Hi ${branch.name} team,\n\nI'd like a quote for the following item:\n\n`
+    + `Manufacturer: ${id.manufacturer || ''}\n`
+    + `Model / Part #: ${id.model || ''}\n`
+    + (id.description ? `Description: ${id.description}\n` : '')
+    + (specs ? `\nKey specs:\n${specs}\n` : '')
+    + `\nQuantity: \nRequired by: \nDelivery location: ${region || ''}\n\n`
+    + `Company: \nName: \nPhone: \n\nSent via SearchToSupply`;
+  if (body.length > 1600) body = body.slice(0, 1600) + '…';
+  return `mailto:${branch.email}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+}
+
+function trackQuoteClick(region, part) {
+  try {
+    fetch('/api/events', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'quote_click', region: region || '', part: part || '' }),
+      keepalive: true,
+    }).catch(() => {});
+  } catch {}
+}
+
 // ─── STREAMING API CALL ─────────────────────────────────────────────────────
 async function callAPI(payload, selectedRegion) {
   const container = document.getElementById('results');
@@ -2604,6 +2672,7 @@ async function callAPI(payload, selectedRegion) {
     let accumulated = '';
     let sseBuffer = '';
     const renderedSections = new Set();
+    let stopNotice = null;
 
     while (true) {
       const { done, value } = await reader.read();
@@ -2625,6 +2694,10 @@ async function callAPI(payload, selectedRegion) {
           if (evt.error) throw new Error(evt.error);
           if (evt.type === 'text' && evt.text) {
             accumulated += evt.text;
+          } else if (evt.type === 'cached') {
+            showResultNote(container, `⚡ Instant result — saved from a search ${fmtAge(evt.age_minutes)}`, 'info');
+          } else if (evt.type === 'notice') {
+            stopNotice = evt.stop_reason;
           }
         } catch (e) {
           if (e.message && !e.message.includes('JSON')) throw e;
@@ -2637,6 +2710,9 @@ async function callAPI(payload, selectedRegion) {
 
     // Final render with complete text
     finalizeRender(accumulated, container, renderedSections, selectedRegion);
+    if (stopNotice) {
+      showResultNote(container, 'Some results may be incomplete — this search ran long. Try again, or add more detail (manufacturer, size, rating) to narrow it down.', 'warn');
+    }
 
   } catch (err) {
     stopLoading();
@@ -2739,7 +2815,7 @@ function renderNewSections(data, container, rendered, region) {
     const filtered = data.distributors.filter(d => !d.name?.toLowerCase().includes('westlund'));
     data.distributors = [westlund, ...filtered];
 
-    renderDistributors(data.distributors, container);
+    renderDistributors(data.distributors, container, data, region);
     rendered.add('distributors');
     removeFirstPlaceholder(container);
   }
@@ -2795,7 +2871,7 @@ function renderIdentified(id, container) {
   else container.appendChild(banner);
 }
 
-function renderDistributors(distributors, container) {
+function renderDistributors(distributors, container, data, region) {
   const section = makeSection('DISTRIBUTORS & REP CONTACTS', 'badge-priority', '01');
   section.style.animation = 'slide-up 0.4s ease both';
   const body = section.querySelector('.section-body');
@@ -2812,7 +2888,10 @@ function renderDistributors(distributors, container) {
       ${d.phone ? `<div class="cc-row"><span class="cc-icon">☎</span>${escHtml(d.phone)}</div>` : ''}
       ${d.email ? `<div class="cc-row"><span class="cc-icon">✉</span><a href="mailto:${escHtml(d.email)}">${escHtml(d.email)}</a></div>` : ''}
       ${d.website ? `<div class="cc-row"><span class="cc-icon">⌂</span><a href="${escHtml(d.website)}" target="_blank">${escHtml(truncUrl(d.website))}</a></div>` : ''}
-      ${d.notes ? `<div style="margin-top:8px;font-family:var(--body);font-size:12px;color:var(--text);line-height:1.5">${escHtml(d.notes)}</div>` : ''}`;
+      ${d.notes ? `<div style="margin-top:8px;font-family:var(--body);font-size:12px;color:var(--text);line-height:1.5">${escHtml(d.notes)}</div>` : ''}
+      ${isWestlund && d.email ? `<a class="quote-btn" href="${escHtml(buildQuoteMailto(d, data || {}, region))}">REQUEST A QUOTE →</a>` : ''}`;
+    const qb = card.querySelector('.quote-btn');
+    if (qb) qb.addEventListener('click', () => trackQuoteClick(region, data && data.identified && data.identified.model));
     grid.appendChild(card);
   });
   body.appendChild(grid);

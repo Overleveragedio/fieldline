@@ -11,7 +11,7 @@ const fetch    = require('node-fetch');
 const path     = require('path');
 const crypto   = require('crypto');
 const { createRemoteJWKSet, jwtVerify } = require('jose');
-const { getUser, upsertUser, updateSubscription, getRateLimit, upsertRateLimit, insertSearchLog, getRecentSearches, getSearchLogById } = require('./db');
+const { getUser, upsertUser, updateSubscription, getRateLimit, upsertRateLimit, insertSearchLog, getRecentSearches, getSearchLogById, getCached, putCached, pruneCache, insertEvent, getStats } = require('./db');
 
 const app  = express();
 const PORT = process.env.PORT || 3000;
@@ -31,6 +31,7 @@ const WEB_SEARCH_MAX_USES = 8;
 const SEARCHES_PER_HOUR = parseInt(process.env.SEARCHES_PER_HOUR, 10) || 30;
 const TAKEOFFS_PER_HOUR = parseInt(process.env.TAKEOFFS_PER_HOUR, 10) || 10;
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || '';
+const CACHE_DAYS = parseFloat(process.env.CACHE_DAYS) || 14;   // how long a saved search result is reused
 
 if (!API_KEY) {
   console.error('\n❌  ANTHROPIC_API_KEY is not set. Copy .env.example → .env and add your key.\n');
@@ -325,7 +326,7 @@ function buildSearchRequest(body) {
   const regionLine = region || 'Any';
 
   if (mode === 'text') {
-    const partNumber = str(body.partNumber, 200);
+    const partNumber = str(body.partNumber, 200).replace(/\s+/g, ' ');
     if (!partNumber) throw new Error('Part/model number is required');
     const category = body.category === 'valves' ? 'Valves' : 'Pipe & Fittings';
     const productType = str(body.productType, 100);
@@ -335,14 +336,18 @@ function buildSearchRequest(body) {
     if (context) msg += `\nAdditional Context: ${context}`;
     msg += `\nPreferred Region for Distributors: ${regionLine}`;
     msg += `\n\nSearch the web thoroughly. Return the JSON response as specified.`;
-    return { region, log: { query: msg, partNumber, productType, category },
+    const norm = (v) => v.toLowerCase().replace(/\s+/g, ' ');
+    const cacheKey = crypto.createHash('sha256')
+      .update(JSON.stringify([MODEL, category, norm(partNumber), norm(productType), norm(context), region]))
+      .digest('hex');
+    return { region, cacheKey, log: { query: msg, partNumber, productType, category },
              messages: [{ role: 'user', content: msg }] };
   }
 
   const image = base64File(body.image, IMAGE_TYPES);
   const notes = str(body.notes, 1000);
   const text = `Read all text and data from this industrial nameplate/tag photo. Extract the model number, manufacturer, part number, serial number, pressure ratings, materials, and any other visible specifications. Then search the web to find distributor contacts, manufacturer info, and spec sheets for this product.${notes ? '\n\nAdditional context: ' + notes : ''}\nPreferred region for distributors: ${regionLine}\n\nReturn the JSON response as specified.`;
-  return { region, log: { query: 'Nameplate photo' + (notes ? ': ' + notes : ''), partNumber: null, productType: null, category: 'image' },
+  return { region, cacheKey: null, log: { query: 'Nameplate photo' + (notes ? ': ' + notes : ''), partNumber: null, productType: null, category: 'image' },
            messages: [{ role: 'user', content: [{ type: 'image', source: image }, { type: 'text', text }] }] };
 }
 
@@ -387,6 +392,32 @@ app.get('/api/checkout', resolveUser, (req, res) => {
   return res.json({ url: checkoutUrl });
 });
 
+// A result is worth caching only if it parses and identified a product
+function looksComplete(text) {
+  const clean = text.replace(/<cite[^>]*>|<\/cite>/gi, '').replace(/```json|```/g, '');
+  const a = clean.indexOf('{'), b = clean.lastIndexOf('}');
+  if (a === -1 || b <= a) return false;
+  try {
+    const parsed = JSON.parse(clean.slice(a, b + 1).replace(/[\x00-\x1f]/g, ' '));
+    return !!(parsed.identified && parsed.distributors);
+  } catch { return false; }
+}
+setInterval(() => { try { pruneCache.run(Date.now() - CACHE_DAYS * 86400_000); } catch {} }, 6 * 3600_000).unref();
+
+// ─── Usage events (e.g. "Request a quote" clicks) ────────────────────────────
+app.post('/api/events', jsonSmall, rateLimit('event', 120), (req, res) => {
+  try {
+    const type = req.body?.type;
+    if (type !== 'quote_click') throw new Error('Unknown event');
+    const region = validRegion(req.body.region);
+    const branch = (WESTLUND_LOCATIONS[region] || DEFAULT_WESTLUND).name;
+    insertEvent.run(type, region || null, branch, str(req.body.part, 200) || null);
+    return res.status(204).end();
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
+});
+
 // ─── Streaming search endpoint ───────────────────────────────────────────────
 // The browser sends only form fields (part number, category, region, photo).
 // Model, prompt, tools and output length are all fixed here.
@@ -411,6 +442,25 @@ app.post('/api/search/stream', jsonSmall, rateLimit('search', SEARCHES_PER_HOUR)
 
   const send = (obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
   const done = () => { finished = true; res.write('data: [DONE]\n\n'); res.end(); };
+  const logSearch = (text, cached) => {
+    try {
+      const l = request.log;
+      insertSearchLog.run(req.ip || 'unknown', req.userTier, l.query, l.partNumber, l.productType, l.category, request.region || null, text, cached ? 1 : 0);
+    } catch (logErr) {
+      console.warn('Search log failed:', logErr.message);
+    }
+  };
+
+  // Same part searched recently? Replay the saved answer instantly.
+  if (request.cacheKey) {
+    const hit = getCached.get(request.cacheKey, Date.now() - CACHE_DAYS * 86400_000);
+    if (hit) {
+      send({ type: 'cached', age_minutes: Math.round((Date.now() - hit.created_at) / 60000) });
+      for (let i = 0; i < hit.response.length; i += 600) send({ type: 'text', text: hit.response.slice(i, i + 600) });
+      done();
+      return logSearch(hit.response, true);
+    }
+  }
 
   try {
     const upstream = await fetch('https://api.anthropic.com/v1/messages', {
@@ -470,11 +520,10 @@ app.post('/api/search/stream', jsonSmall, rateLimit('search', SEARCHES_PER_HOUR)
         send({ type: 'notice', stop_reason: stopReason });
       }
       done();
-      try {
-        const l = request.log;
-        insertSearchLog.run(req.ip || 'unknown', req.userTier, l.query, l.partNumber, l.productType, l.category, request.region || null, fullText);
-      } catch (logErr) {
-        console.warn('Search log failed:', logErr.message);
+      logSearch(fullText, false);
+      // Save complete, well-formed answers for reuse
+      if (request.cacheKey && stopReason === 'end_turn' && looksComplete(fullText)) {
+        try { putCached.run(request.cacheKey, fullText, Date.now()); } catch (e) { console.warn('Cache save failed:', e.message); }
       }
     });
 
@@ -494,6 +543,12 @@ app.post('/api/search/stream', jsonSmall, rateLimit('search', SEARCHES_PER_HOUR)
 });
 
 // ─── Admin: View search logs ─────────────────────────────────────────────────
+app.get('/api/admin/stats', requireAdmin, (_req, res) => res.json(getStats()));
+
+app.get('/admin', (_req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'admin.html'));
+});
+
 app.get('/api/admin/logs', requireAdmin, (req, res) => {
   const limit = Math.min(parseInt(req.query.limit) || 100, 500);
   const logs = getRecentSearches.all(limit);
@@ -594,7 +649,7 @@ app.post('/api/takeoff', jsonLarge, rateLimit('takeoff', TAKEOFFS_PER_HOUR), res
     if (data.stop_reason === 'max_tokens') console.warn('Takeoff hit max_tokens — BOM may be incomplete');
 
     try {
-      insertSearchLog.run(req.ip || 'unknown', req.userTier, 'BOM Takeoff', null, null, 'takeoff', null, JSON.stringify(data));
+      insertSearchLog.run(req.ip || 'unknown', req.userTier, 'BOM Takeoff', null, null, 'takeoff', null, JSON.stringify(data), 0);
     } catch (logErr) {
       console.warn('Takeoff log failed:', logErr.message);
     }

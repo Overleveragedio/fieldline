@@ -94,6 +94,8 @@ proxy on port 80/443 for HTTPS.
 - **System prompt**: edit `SEARCH_SYSTEM_PROMPT` in `server.js`
 - **Model**: set `ANTHROPIC_MODEL` in `.env`
 - **Rate limits**: set `SEARCHES_PER_HOUR` / `TAKEOFFS_PER_HOUR` in `.env`
+- **Usage dashboard**: set `ADMIN_TOKEN` in `.env`, then open `https://yourdomain/admin`
+- **Result cache**: `CACHE_DAYS` in `.env` (default 14)
 - **Admin logs**: set `ADMIN_TOKEN` in `.env`, then `curl -H "x-admin-token: <token>" https://yourdomain/api/admin/logs`
 - **Product type list**: add/remove options in the `<select id="typeSelect">` dropdown
 - **Port**: change `PORT=3000` in `.env`
