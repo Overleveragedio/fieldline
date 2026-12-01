@@ -727,6 +727,8 @@ app.post('/api/admin/feedback/:id/dismiss', requireAdmin, (req, res) => {
   res.status(204).end();
 });
 
+app.get('/privacy', (_req, res) => res.sendFile(path.join(__dirname, 'public', 'privacy.html')));
+
 app.get('/admin', (_req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'admin.html'));
 });
