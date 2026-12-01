@@ -2476,65 +2476,7 @@ function stopLoading() {
 }
 
 // ─── SYSTEM PROMPT ────────────────────────────────────────────────────────────
-function buildSystemPrompt() {
-  return `You are FIELDLINE, an expert industrial sourcing intelligence system for a supply company specializing in pipes, valves, fittings, flanges, and related industrial components. Your customers are mines, pipelines, refrigeration shops, and construction companies.
-
-When given a part number, model number, nameplate photo, or description, you must perform thorough web research and return a STRUCTURED JSON response (no markdown fences, pure JSON only).
-
-Return this exact JSON structure:
-{
-  "identified": {
-    "manufacturer": "Company name",
-    "product_line": "Product line or series name",
-    "model": "Exact model/part number confirmed",
-    "description": "1-2 sentence description of what this product is",
-    "confidence": "high|medium|low"
-  },
-  "distributors": [
-    {
-      "name": "Distributor company name",
-      "type": "Authorized Distributor|Rep Agent|Direct|Stocking Distributor",
-      "region": "Region or territory",
-      "phone": "Phone number or null",
-      "email": "Email or null",
-      "website": "URL or null",
-      "notes": "Any useful notes like stocking status, specialties"
-    }
-  ],
-  "manufacturer_contact": {
-    "name": "Manufacturer full name",
-    "hq_location": "City, State/Country",
-    "phone": "Main phone or null",
-    "sales_email": "Sales email or null",
-    "website": "URL",
-    "quote_portal": "URL to quote request portal or null",
-    "rep_locator": "URL to rep/distributor locator tool or null",
-    "notes": "Any useful notes"
-  },
-  "specs": [
-    { "key": "Spec name", "value": "Spec value" }
-  ],
-  "documents": [
-    { "type": "Datasheet|Install Manual|Drawing|Catalog", "title": "Document title", "url": "URL or null" }
-  ],
-  "alternates": [
-    {
-      "manufacturer": "Alt manufacturer",
-      "model": "Alt model",
-      "notes": "Why this is a valid cross-ref"
-    }
-  ],
-  "sourcing_notes": "2-3 sentences with practical sourcing advice: lead times if known, whether it's a specialty item, any gotchas, stocking vs factory-order status."
-}
-
-CRITICAL RULES:
-- Use web search aggressively. Search for the part number + "distributor", the manufacturer name + "sales contact", the model + "datasheet PDF", etc.
-- Prioritize DISTRIBUTORS first — that's what matters most to this user.
-- Never make up phone numbers or emails. If you can't confirm, use null.
-- If the part number is ambiguous (multiple manufacturers), list the most likely match and note the ambiguity in sourcing_notes.
-- Return ONLY the JSON object. No preamble, no explanation, no markdown.
-- OUTPUT SECTIONS IN THIS EXACT ORDER and complete each section fully before starting the next: identified → distributors → manufacturer_contact → specs → documents → alternates → sourcing_notes. This is critical for progressive display.`;
-}
+// System prompt now lives on the server (server.js → SEARCH_SYSTEM_PROMPT).
 
 // ─── TEXT SEARCH ──────────────────────────────────────────────────────────────
 async function runSearch() {
@@ -2548,19 +2490,14 @@ async function runSearch() {
   const context = document.getElementById('contextInput').value.trim();
   const region = document.getElementById('regionSelect').value;
 
-  const categoryLabel = currentCategory === 'valves' ? 'Valves' : 'Pipe & Fittings';
-  let userMsg = `Find sourcing information for this industrial component:\n\nCategory: ${categoryLabel}\nPart/Model Number: ${partNum}`;
-  if (productType) userMsg += `\nProduct Type: ${productType}`;
-  if (context) userMsg += `\nAdditional Context: ${context}`;
-  userMsg += `\nPreferred Region for Distributors: ${region}`;
-  userMsg += `\n\nSearch the web thoroughly. Return the JSON response as specified.`;
+  const payload = { mode: 'text', category: currentCategory, partNumber: partNum, productType, context, region };
 
   addToHistory(partNum);
   document.getElementById('searchBtn').disabled = true;
   startLoading();
 
   try {
-    await callAPI([{ role: 'user', content: userMsg }], region);
+    await callAPI(payload, region);
   } finally {
     document.getElementById('searchBtn').disabled = false;
   }
@@ -2576,26 +2513,13 @@ async function runImageSearch() {
   const notes = document.getElementById('imageNotes').value.trim();
   const region = document.getElementById('imageRegion').value;
 
-  const content = [
-    {
-      type: 'image',
-      source: {
-        type: 'base64',
-        media_type: uploadedImageType || 'image/jpeg',
-        data: uploadedImageBase64
-      }
-    },
-    {
-      type: 'text',
-      text: `Read all text and data from this industrial nameplate/tag photo. Extract the model number, manufacturer, part number, serial number, pressure ratings, materials, and any other visible specifications. Then search the web to find distributor contacts, manufacturer info, and spec sheets for this product.${notes ? '\n\nAdditional context: ' + notes : ''}\nPreferred region for distributors: ${region}\n\nReturn the JSON response as specified.`
-    }
-  ];
+  const payload = { mode: 'image', image: { media_type: uploadedImageType || 'image/jpeg', data: uploadedImageBase64 }, notes, region };
 
   document.getElementById('imageSearchBtn').disabled = true;
   startLoading();
 
   try {
-    await callAPI([{ role: 'user', content }], region);
+    await callAPI(payload, region);
   } finally {
     document.getElementById('imageSearchBtn').disabled = false;
   }
@@ -2641,7 +2565,7 @@ function getWestlundForRegion(region) {
 }
 
 // ─── STREAMING API CALL ─────────────────────────────────────────────────────
-async function callAPI(messages, selectedRegion) {
+async function callAPI(payload, selectedRegion) {
   const container = document.getElementById('results');
   const errorPanel = document.getElementById('errorPanel');
   errorPanel.classList.remove('visible');
@@ -2667,14 +2591,7 @@ async function callAPI(messages, selectedRegion) {
     const resp = await fetch('/api/search/stream', {
       method: 'POST',
       headers: hdrs,
-      body: JSON.stringify({
-        model: 'claude-sonnet-4-20250514',
-        max_tokens: 4096,
-        system: buildSystemPrompt(),
-        tools: [{ type: 'web_search_20250305', name: 'web_search' }],
-        messages,
-        region: selectedRegion || ''
-      })
+      body: JSON.stringify(payload)
     });
 
     if (!resp.ok) {

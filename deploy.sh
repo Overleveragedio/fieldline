@@ -18,10 +18,10 @@
 set -euo pipefail
 
 # ── CONFIG — Edit these before running ──────────────────────
-DOMAIN="yourdomain.com"           # Your domain (e.g. fieldline.io)
-REPO_URL=""                       # Your GitHub repo URL (e.g. https://github.com/you/fieldline.git)
+DOMAIN="searchtosupply.com"       # Your domain
+REPO_URL="https://github.com/Overleveragedio/fieldline.git"
 APP_DIR="/opt/fieldline"          # Where the app lives on the server
-NODE_VERSION="20"                 # Node.js major version
+NODE_VERSION="22"                 # Node.js major version
 # ────────────────────────────────────────────────────────────
 
 RED='\033[0;31m'
@@ -105,19 +105,15 @@ echo -e "${GREEN}  ✓ Fieldline running via PM2${NC}"
 # ── 6. Caddy (reverse proxy + auto-HTTPS) ──────────────────
 echo -e "${YELLOW}[6/6] Setting up Caddy web server...${NC}"
 if ! command -v caddy &>/dev/null; then
-  apt install -y debian-keyring debian-archive-keyring apt-transport-https curl
-  curl -1sLf 'https://dl.cloudflare.com/public/keys/caddy-stable.gpg.key' \
-    | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg 2>/dev/null || true
-  curl -1sLf 'https://dl.cloudflare.com/public/keys/caddy-stable.list' \
-    | tee /etc/apt/sources.list.d/caddy-stable.list >/dev/null 2>&1 || true
-  # Fallback: install via apt if available, otherwise use the official method
+  apt install -y -qq debian-keyring debian-archive-keyring apt-transport-https curl gnupg
+  curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' \
+    | gpg --dearmor --yes -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+  curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' \
+    | tee /etc/apt/sources.list.d/caddy-stable.list >/dev/null
   apt update -qq
-  apt install -y -qq caddy 2>/dev/null || {
-    echo "  Installing Caddy via official installer..."
-    curl -fsSL https://caddyserver.com/api/download?os=linux&arch=amd64 -o /usr/bin/caddy
-    chmod +x /usr/bin/caddy
-  }
+  apt install -y -qq caddy
 fi
+mkdir -p /etc/caddy
 
 # Write Caddyfile
 cat > /etc/caddy/Caddyfile <<EOF

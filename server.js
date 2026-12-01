@@ -7,7 +7,6 @@
 
 require('dotenv').config();
 const express  = require('express');
-const cors     = require('cors');
 const fetch    = require('node-fetch');
 const path     = require('path');
 const crypto   = require('crypto');
@@ -23,6 +22,15 @@ const LEMONSQUEEZY_STORE_ID = process.env.LEMONSQUEEZY_STORE_ID;
 const LEMONSQUEEZY_VARIANT_ID = process.env.LEMONSQUEEZY_VARIANT_ID;
 
 const DAILY_SEARCH_LIMIT = 5;
+
+// Model and limits are fixed on the server — the browser can no longer choose them.
+const MODEL = process.env.ANTHROPIC_MODEL || 'claude-sonnet-5-5';
+const SEARCH_MAX_TOKENS = 16000;
+const TAKEOFF_MAX_TOKENS = 16000;
+const WEB_SEARCH_MAX_USES = 8;
+const SEARCHES_PER_HOUR = parseInt(process.env.SEARCHES_PER_HOUR, 10) || 30;
+const TAKEOFFS_PER_HOUR = parseInt(process.env.TAKEOFFS_PER_HOUR, 10) || 10;
+const ADMIN_TOKEN = process.env.ADMIN_TOKEN || '';
 
 if (!API_KEY) {
   console.error('\n❌  ANTHROPIC_API_KEY is not set. Copy .env.example → .env and add your key.\n');
@@ -91,7 +99,7 @@ function getWestlundForRegion(region) {
 }
 
 // ─── Middleware ───────────────────────────────────────────────────────────────
-app.use(cors());
+app.set('trust proxy', 'loopback'); // Caddy runs on the same box — use the real client IP
 
 // LemonSqueezy webhook needs raw body for HMAC verification — register BEFORE express.json()
 app.post('/api/webhooks/lemonsqueezy', express.raw({ type: 'application/json' }), (req, res) => {
@@ -154,7 +162,8 @@ app.post('/api/webhooks/lemonsqueezy', express.raw({ type: 'application/json' })
   return res.status(200).json({ received: true });
 });
 
-app.use(express.json({ limit: '50mb' }));
+const jsonSmall = express.json({ limit: '15mb' });  // search (incl. one nameplate photo)
+const jsonLarge = express.json({ limit: '50mb' });  // drawing takeoffs (multi-page PDFs)
 app.use(express.static(path.join(__dirname, 'public')));
 
 // ─── Auth Middleware ──────────────────────────────────────────────────────────
@@ -193,56 +202,155 @@ async function resolveUser(req, res, next) {
   next();
 }
 
-// ─── Rate Limiting (disabled for now) ─────────────────────────────────────────
-function checkRateLimit(req, res, next) {
-  req.searchesRemaining = null; // unlimited — rate limiting disabled
+// ─── Rate limiting (per IP, rolling 1-hour window, in memory) ────────────────
+const hits = new Map(); // key -> array of timestamps
+function rateLimit(bucket, perHour) {
+  return (req, res, next) => {
+    const key = `${bucket}:${req.ip}`;
+    const now = Date.now();
+    const recent = (hits.get(key) || []).filter(t => now - t < 3600_000);
+    if (recent.length >= perHour) {
+      const retryMin = Math.ceil((3600_000 - (now - recent[0])) / 60000);
+      return res.status(429).json({ error: `Search limit reached. Please try again in about ${retryMin} minute(s).` });
+    }
+    recent.push(now);
+    hits.set(key, recent);
+    req.searchesRemaining = perHour - recent.length;
+    next();
+  };
+}
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, v] of hits) if (!v.some(t => now - t < 3600_000)) hits.delete(k);
+}, 600_000).unref();
+
+// ─── Admin auth ──────────────────────────────────────────────────────────────
+function requireAdmin(req, res, next) {
+  if (!ADMIN_TOKEN) return res.status(404).json({ error: 'Not found' }); // disabled unless configured
+  const given = req.get('x-admin-token') || '';
+  const a = Buffer.from(given), b = Buffer.from(ADMIN_TOKEN);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return res.status(401).json({ error: 'Unauthorized' });
+  }
   next();
 }
 
-// ─── Always prepend Westlund to distributors ────────────────────────────────
-function prependWestlund(data, region) {
-  if (!data || !data.content) return data;
+// ─── Input validation helpers ────────────────────────────────────────────────
+const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+const DOC_TYPES = new Set([...IMAGE_TYPES, 'application/pdf']);
+const BASE64_RE = /^[A-Za-z0-9+/=\s]+$/;
 
-  const westlund = getWestlundForRegion(region);
+function str(v, max) {
+  if (v == null) return '';
+  if (typeof v !== 'string') throw new Error('Invalid input');
+  const t = v.trim();
+  if (t.length > max) throw new Error('Input too long');
+  return t;
+}
+function validRegion(r) {
+  const region = str(r, 60);
+  if (region && !WESTLUND_LOCATIONS[region]) throw new Error('Unknown region');
+  return region;
+}
+function base64File(f, allowed) {
+  if (!f || typeof f !== 'object') throw new Error('Invalid file');
+  if (!allowed.has(f.media_type)) throw new Error('Unsupported file type');
+  if (typeof f.data !== 'string' || !f.data || !BASE64_RE.test(f.data)) throw new Error('Invalid file data');
+  return { type: 'base64', media_type: f.media_type, data: f.data };
+}
 
-  for (const block of data.content) {
-    if (block.type !== 'text') continue;
+// ─── Search prompt (built on the server, not in the browser) ─────────────────
+const SEARCH_SYSTEM_PROMPT = `You are FIELDLINE, an expert industrial sourcing intelligence system for a supply company specializing in pipes, valves, fittings, flanges, and related industrial components. Your customers are mines, pipelines, refrigeration shops, and construction companies.
 
-    try {
-      const clean = block.text.replace(/```json|```/g, '').trim();
-      const start = clean.indexOf('{');
-      const end = clean.lastIndexOf('}');
-      if (start === -1 || end === -1) continue;
+When given a part number, model number, nameplate photo, or description, you must perform thorough web research and return a STRUCTURED JSON response (no markdown fences, pure JSON only).
 
-      let jsonStr = clean.slice(start, end + 1);
-      let parsed;
-      try {
-        parsed = JSON.parse(jsonStr);
-      } catch {
-        // Claude sometimes puts literal newlines in string values — collapse them
-        parsed = JSON.parse(jsonStr.replace(/\n/g, ' ').replace(/\s+/g, ' '));
-      }
-      if (parsed.distributors) {
-        // Remove any existing Westlund entry to avoid duplicates, then prepend
-        const filtered = parsed.distributors.filter(d =>
-          !d.name?.toLowerCase().includes('westlund')
-        );
-        parsed.distributors = [westlund, ...filtered];
-        block.text = JSON.stringify(parsed);
-      }
-    } catch {
-      // Not parseable JSON — leave as-is
+Return this exact JSON structure:
+{
+  "identified": {
+    "manufacturer": "Company name",
+    "product_line": "Product line or series name",
+    "model": "Exact model/part number confirmed",
+    "description": "1-2 sentence description of what this product is",
+    "confidence": "high|medium|low"
+  },
+  "distributors": [
+    {
+      "name": "Distributor company name",
+      "type": "Authorized Distributor|Rep Agent|Direct|Stocking Distributor",
+      "region": "Region or territory",
+      "phone": "Phone number or null",
+      "email": "Email or null",
+      "website": "URL or null",
+      "notes": "Any useful notes like stocking status, specialties"
     }
+  ],
+  "manufacturer_contact": {
+    "name": "Manufacturer full name",
+    "hq_location": "City, State/Country",
+    "phone": "Main phone or null",
+    "sales_email": "Sales email or null",
+    "website": "URL",
+    "quote_portal": "URL to quote request portal or null",
+    "rep_locator": "URL to rep/distributor locator tool or null",
+    "notes": "Any useful notes"
+  },
+  "specs": [
+    { "key": "Spec name", "value": "Spec value" }
+  ],
+  "documents": [
+    { "type": "Datasheet|Install Manual|Drawing|Catalog", "title": "Document title", "url": "URL or null" }
+  ],
+  "alternates": [
+    {
+      "manufacturer": "Alt manufacturer",
+      "model": "Alt model",
+      "notes": "Why this is a valid cross-ref"
+    }
+  ],
+  "sourcing_notes": "2-3 sentences with practical sourcing advice: lead times if known, whether it's a specialty item, any gotchas, stocking vs factory-order status."
+}
+
+CRITICAL RULES:
+- Use web search aggressively. Search for the part number + "distributor", the manufacturer name + "sales contact", the model + "datasheet PDF", etc.
+- Prioritize DISTRIBUTORS first — that's what matters most to this user.
+- Never make up phone numbers or emails. If you can't confirm, use null.
+- If the part number is ambiguous (multiple manufacturers), list the most likely match and note the ambiguity in sourcing_notes.
+- Return ONLY the JSON object. No preamble, no explanation, no markdown.
+- OUTPUT SECTIONS IN THIS EXACT ORDER and complete each section fully before starting the next: identified → distributors → manufacturer_contact → specs → documents → alternates → sourcing_notes. This is critical for progressive display.`;
+
+// Turns the form fields the browser sends into the message for Claude.
+function buildSearchRequest(body) {
+  const mode = body.mode === 'image' ? 'image' : 'text';
+  const region = validRegion(body.region);
+  const regionLine = region || 'Any';
+
+  if (mode === 'text') {
+    const partNumber = str(body.partNumber, 200);
+    if (!partNumber) throw new Error('Part/model number is required');
+    const category = body.category === 'valves' ? 'Valves' : 'Pipe & Fittings';
+    const productType = str(body.productType, 100);
+    const context = str(body.context, 1000);
+    let msg = `Find sourcing information for this industrial component:\n\nCategory: ${category}\nPart/Model Number: ${partNumber}`;
+    if (productType) msg += `\nProduct Type: ${productType}`;
+    if (context) msg += `\nAdditional Context: ${context}`;
+    msg += `\nPreferred Region for Distributors: ${regionLine}`;
+    msg += `\n\nSearch the web thoroughly. Return the JSON response as specified.`;
+    return { region, log: { query: msg, partNumber, productType, category },
+             messages: [{ role: 'user', content: msg }] };
   }
 
-  return data;
+  const image = base64File(body.image, IMAGE_TYPES);
+  const notes = str(body.notes, 1000);
+  const text = `Read all text and data from this industrial nameplate/tag photo. Extract the model number, manufacturer, part number, serial number, pressure ratings, materials, and any other visible specifications. Then search the web to find distributor contacts, manufacturer info, and spec sheets for this product.${notes ? '\n\nAdditional context: ' + notes : ''}\nPreferred region for distributors: ${regionLine}\n\nReturn the JSON response as specified.`;
+  return { region, log: { query: 'Nameplate photo' + (notes ? ': ' + notes : ''), partNumber: null, productType: null, category: 'image' },
+           messages: [{ role: 'user', content: [{ type: 'image', source: image }, { type: 'text', text }] }] };
 }
 
 // ─── Health check ─────────────────────────────────────────────────────────────
 app.get('/health', (_req, res) => res.json({ status: 'ok' }));
 
 // ─── User sync endpoint (called after Privy login) ──────────────────────────
-app.post('/api/auth/sync', resolveUser, (req, res) => {
+app.post('/api/auth/sync', jsonSmall, resolveUser, (req, res) => {
   const { email } = req.body;
 
   if (!req.privyUserId) {
@@ -279,203 +387,120 @@ app.get('/api/checkout', resolveUser, (req, res) => {
   return res.json({ url: checkoutUrl });
 });
 
-// ─── Anthropic proxy ──────────────────────────────────────────────────────────
-app.post('/api/search', resolveUser, checkRateLimit, async (req, res) => {
-  const { model, max_tokens, system, tools, messages, region } = req.body;
-
-  // Basic validation
-  if (!messages || !Array.isArray(messages) || messages.length === 0) {
-    return res.status(400).json({ error: 'messages array is required' });
-  }
-
-  try {
-    const upstream = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      headers: {
-        'Content-Type':         'application/json',
-        'x-api-key':            API_KEY,
-        'anthropic-version':    '2023-06-01',
-        'anthropic-beta':       'web-search-2025-03-05',
-      },
-      body: JSON.stringify({
-        model:      model      || 'claude-sonnet-4-20250514',
-        max_tokens: max_tokens || 4096,
-        system,
-        tools,
-        messages,
-      }),
-    });
-
-    let data = await upstream.json();
-
-    if (!upstream.ok) {
-      console.error('Anthropic API error:', data);
-      return res.status(upstream.status).json({ error: data.error?.message || 'Upstream error' });
-    }
-
-    // Always prepend nearest Westlund as first distributor
-    data = prependWestlund(data, region);
-
-    // Append tier metadata
-    data._fieldline = {
-      tier: req.userTier,
-      searches_remaining: req.searchesRemaining,
-      daily_limit: DAILY_SEARCH_LIMIT,
-    };
-
-    // Log the search (non-blocking — don't let logging failures break the response)
-    try {
-      const userMsg = messages[0]?.content;
-      const queryText = typeof userMsg === 'string' ? userMsg : JSON.stringify(userMsg);
-
-      // Extract part number from message
-      const partMatch = queryText.match(/Part\/Model Number:\s*(.+)/i);
-      const partNumber = partMatch ? partMatch[1].trim() : null;
-
-      // Extract product type
-      const typeMatch = queryText.match(/Product Type:\s*(.+)/i);
-      const productType = typeMatch ? typeMatch[1].trim() : null;
-
-      // Extract category
-      const catMatch = queryText.match(/Category:\s*(.+)/i);
-      const category = catMatch ? catMatch[1].trim() : null;
-
-      const ip = req.ip || req.connection?.remoteAddress || 'unknown';
-      const responseText = JSON.stringify(data);
-
-      insertSearchLog.run(ip, req.userTier, queryText, partNumber, productType, category, region || null, responseText);
-    } catch (logErr) {
-      console.warn('Search log failed:', logErr.message);
-    }
-
-    return res.json(data);
-
-  } catch (err) {
-    console.error('Proxy error:', err);
-    return res.status(500).json({ error: 'Internal proxy error: ' + err.message });
-  }
-});
-
 // ─── Streaming search endpoint ───────────────────────────────────────────────
-app.post('/api/search/stream', resolveUser, checkRateLimit, async (req, res) => {
-  const { model, max_tokens, system, tools, messages, region } = req.body;
-
-  if (!messages || !Array.isArray(messages) || messages.length === 0) {
-    return res.status(400).json({ error: 'messages array is required' });
+// The browser sends only form fields (part number, category, region, photo).
+// Model, prompt, tools and output length are all fixed here.
+app.post('/api/search/stream', jsonSmall, rateLimit('search', SEARCHES_PER_HOUR), resolveUser, async (req, res) => {
+  let request;
+  try {
+    request = buildSearchRequest(req.body || {});
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
   }
 
-  // Set SSE headers
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
-  res.setHeader('X-Accel-Buffering', 'no'); // Disable nginx buffering
+  res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders();
+
+  // Stop paying for the answer if the user closes the tab or navigates away
+  const controller = new AbortController();
+  let finished = false;
+  res.on('close', () => { if (!finished) controller.abort(); });
+
+  const send = (obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
+  const done = () => { finished = true; res.write('data: [DONE]\n\n'); res.end(); };
 
   try {
     const upstream = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
+      signal: controller.signal,
       headers: {
-        'Content-Type':         'application/json',
-        'x-api-key':            API_KEY,
-        'anthropic-version':    '2023-06-01',
-        'anthropic-beta':       'web-search-2025-03-05',
+        'Content-Type':      'application/json',
+        'x-api-key':         API_KEY,
+        'anthropic-version': '2023-06-01',
+        'anthropic-beta':    'web-search-2025-03-05',
       },
       body: JSON.stringify({
-        model:      model      || 'claude-sonnet-4-20250514',
-        max_tokens: max_tokens || 4096,
-        system,
-        tools,
-        messages,
-        stream: true,
+        model:      MODEL,
+        max_tokens: SEARCH_MAX_TOKENS,
+        system:     SEARCH_SYSTEM_PROMPT,
+        tools:      [{ type: 'web_search_20250305', name: 'web_search', max_uses: WEB_SEARCH_MAX_USES }],
+        messages:   request.messages,
+        stream:     true,
       }),
     });
 
     if (!upstream.ok) {
-      const errData = await upstream.json();
-      res.write(`data: ${JSON.stringify({ error: errData.error?.message || 'Upstream error' })}\n\n`);
-      res.write('data: [DONE]\n\n');
-      return res.end();
+      const errData = await upstream.json().catch(() => ({}));
+      console.error('Anthropic API error:', upstream.status, errData.error?.message);
+      send({ error: 'The search service is temporarily unavailable. Please try again.' });
+      return done();
     }
 
     let fullText = '';
-
-    // Process the Anthropic streaming response
-    const reader = upstream.body;
+    let stopReason = null;
     let buffer = '';
+    const reader = upstream.body;
 
     reader.on('data', (chunk) => {
       buffer += chunk.toString();
-
-      // Parse SSE lines from Anthropic
       const lines = buffer.split('\n');
-      buffer = lines.pop(); // Keep incomplete line in buffer
-
+      buffer = lines.pop();
       for (const line of lines) {
         if (!line.startsWith('data: ')) continue;
         const jsonStr = line.slice(6).trim();
         if (jsonStr === '[DONE]') continue;
-
         try {
           const event = JSON.parse(jsonStr);
-
-          // content_block_delta contains the text chunks
           if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta') {
-            const text = event.delta.text;
-            fullText += text;
-            // Forward text chunk to client
-            res.write(`data: ${JSON.stringify({ type: 'text', text })}\n\n`);
+            fullText += event.delta.text;
+            send({ type: 'text', text: event.delta.text });
+          } else if (event.type === 'message_delta' && event.delta?.stop_reason) {
+            stopReason = event.delta.stop_reason;
           }
-        } catch {
-          // Skip unparseable events
-        }
+        } catch { /* skip unparseable events */ }
       }
     });
 
     reader.on('end', () => {
-      // Send completion signal
-      res.write('data: [DONE]\n\n');
-      res.end();
-
-      // Log the search (non-blocking)
+      if (stopReason && stopReason !== 'end_turn') {
+        console.warn(`Search ended early: stop_reason=${stopReason}`);
+        send({ type: 'notice', stop_reason: stopReason });
+      }
+      done();
       try {
-        const userMsg = messages[0]?.content;
-        const queryText = typeof userMsg === 'string' ? userMsg : JSON.stringify(userMsg);
-        const partMatch = queryText.match(/Part\/Model Number:\s*(.+)/i);
-        const partNumber = partMatch ? partMatch[1].trim() : null;
-        const typeMatch = queryText.match(/Product Type:\s*(.+)/i);
-        const productType = typeMatch ? typeMatch[1].trim() : null;
-        const catMatch = queryText.match(/Category:\s*(.+)/i);
-        const category = catMatch ? catMatch[1].trim() : null;
-        const ip = req.ip || req.connection?.remoteAddress || 'unknown';
-        insertSearchLog.run(ip, req.userTier, queryText, partNumber, productType, category, region || null, fullText);
+        const l = request.log;
+        insertSearchLog.run(req.ip || 'unknown', req.userTier, l.query, l.partNumber, l.productType, l.category, request.region || null, fullText);
       } catch (logErr) {
-        console.warn('Stream search log failed:', logErr.message);
+        console.warn('Search log failed:', logErr.message);
       }
     });
 
     reader.on('error', (err) => {
-      console.error('Stream error:', err);
-      res.write(`data: ${JSON.stringify({ error: err.message })}\n\n`);
-      res.write('data: [DONE]\n\n');
-      res.end();
+      if (controller.signal.aborted) return; // client left — nothing to send
+      console.error('Stream error:', err.message);
+      send({ error: 'The search was interrupted. Please try again.' });
+      done();
     });
 
   } catch (err) {
-    console.error('Stream proxy error:', err);
-    res.write(`data: ${JSON.stringify({ error: err.message })}\n\n`);
-    res.write('data: [DONE]\n\n');
-    res.end();
+    if (controller.signal.aborted) return;
+    console.error('Stream proxy error:', err.message);
+    send({ error: 'The search service is temporarily unavailable. Please try again.' });
+    done();
   }
 });
 
 // ─── Admin: View search logs ─────────────────────────────────────────────────
-app.get('/api/admin/logs', (req, res) => {
+app.get('/api/admin/logs', requireAdmin, (req, res) => {
   const limit = Math.min(parseInt(req.query.limit) || 100, 500);
   const logs = getRecentSearches.all(limit);
   return res.json({ count: logs.length, logs });
 });
 
-app.get('/api/admin/logs/:id', (req, res) => {
+app.get('/api/admin/logs/:id', requireAdmin, (req, res) => {
   const log = getSearchLogById.get(req.params.id);
   if (!log) return res.status(404).json({ error: 'Log not found' });
   return res.json(log);
@@ -529,51 +554,56 @@ CRITICAL RULES:
 - Return ONLY the JSON object. No markdown fences, no explanation text.
 - Be thorough — a missed item costs the project money.`;
 
-app.post('/api/takeoff', resolveUser, async (req, res) => {
-  const { messages } = req.body;
-
-  if (!messages || !Array.isArray(messages) || messages.length === 0) {
-    return res.status(400).json({ error: 'messages array is required' });
+app.post('/api/takeoff', jsonLarge, rateLimit('takeoff', TAKEOFFS_PER_HOUR), resolveUser, async (req, res) => {
+  let content;
+  try {
+    const files = req.body?.files;
+    if (!Array.isArray(files) || files.length === 0) throw new Error('Upload at least one drawing');
+    if (files.length > 20) throw new Error('Maximum 20 files per takeoff');
+    content = files.map(f => {
+      const source = base64File(f, DOC_TYPES);
+      return { type: source.media_type === 'application/pdf' ? 'document' : 'image', source };
+    });
+    content.push({ type: 'text', text: `Extract ALL tagged piping components from these ${files.length} drawing page(s). Return the complete BOM as specified in the JSON format.` });
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
   }
 
   try {
     const upstream = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
       headers: {
-        'Content-Type':         'application/json',
-        'x-api-key':            API_KEY,
-        'anthropic-version':    '2023-06-01',
-        'anthropic-beta':       'pdfs-2024-09-25',
+        'Content-Type':      'application/json',
+        'x-api-key':         API_KEY,
+        'anthropic-version': '2023-06-01',
       },
       body: JSON.stringify({
-        model:      'claude-sonnet-4-20250514',
-        max_tokens: 8192,
+        model:      MODEL,
+        max_tokens: TAKEOFF_MAX_TOKENS,
         system:     BOM_SYSTEM_PROMPT,
-        messages,
+        messages:   [{ role: 'user', content }],
       }),
     });
 
-    let data = await upstream.json();
+    const data = await upstream.json();
 
     if (!upstream.ok) {
-      console.error('Anthropic API error (takeoff):', data);
-      return res.status(upstream.status).json({ error: data.error?.message || 'Upstream error' });
+      console.error('Anthropic API error (takeoff):', upstream.status, data.error?.message);
+      return res.status(502).json({ error: 'The takeoff service is temporarily unavailable. Please try again.' });
     }
+    if (data.stop_reason === 'max_tokens') console.warn('Takeoff hit max_tokens — BOM may be incomplete');
 
-    // Log the takeoff (non-blocking)
     try {
-      const ip = req.ip || req.connection?.remoteAddress || 'unknown';
-      const responseText = JSON.stringify(data);
-      insertSearchLog.run(ip, req.userTier, 'BOM Takeoff', null, null, 'takeoff', null, responseText);
+      insertSearchLog.run(req.ip || 'unknown', req.userTier, 'BOM Takeoff', null, null, 'takeoff', null, JSON.stringify(data));
     } catch (logErr) {
       console.warn('Takeoff log failed:', logErr.message);
     }
 
-    return res.json(data);
+    return res.json({ content: data.content, stop_reason: data.stop_reason });
 
   } catch (err) {
-    console.error('Takeoff proxy error:', err);
-    return res.status(500).json({ error: 'Internal proxy error: ' + err.message });
+    console.error('Takeoff proxy error:', err.message);
+    return res.status(500).json({ error: 'The takeoff service is temporarily unavailable. Please try again.' });
   }
 });
 

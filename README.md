@@ -84,11 +84,16 @@ proxy on port 80/443 for HTTPS.
 - The `.env` file is in `.gitignore` — never commit it
 - The API key never leaves the server
 - The `/api/search` endpoint forwards only the fields the frontend needs
-- Rate limiting can be added to `server.js` if you expose this publicly
+- The browser sends only form fields; model, prompt, tools and output length are fixed on the server
+- Searches and takeoffs are rate-limited per IP
+- Admin log endpoints are off unless `ADMIN_TOKEN` is set
 
 ---
 
 ## Customization
-- **System prompt**: edit `buildSystemPrompt()` in `public/index.html`
+- **System prompt**: edit `SEARCH_SYSTEM_PROMPT` in `server.js`
+- **Model**: set `ANTHROPIC_MODEL` in `.env`
+- **Rate limits**: set `SEARCHES_PER_HOUR` / `TAKEOFFS_PER_HOUR` in `.env`
+- **Admin logs**: set `ADMIN_TOKEN` in `.env`, then `curl -H "x-admin-token: <token>" https://yourdomain/api/admin/logs`
 - **Product type list**: add/remove options in the `<select id="typeSelect">` dropdown
 - **Port**: change `PORT=3000` in `.env`

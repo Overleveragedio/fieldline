@@ -1019,32 +1019,14 @@ async function processDrawings() {
   startLoading();
   processBtn.disabled = true;
 
-  // Build content blocks
-  const content = [];
-  for (const f of uploadedFiles) {
-    if (f.type === 'application/pdf') {
-      content.push({
-        type: 'document',
-        source: { type: 'base64', media_type: 'application/pdf', data: f.base64 }
-      });
-    } else {
-      content.push({
-        type: 'image',
-        source: { type: 'base64', media_type: f.type || 'image/jpeg', data: f.base64 }
-      });
-    }
-  }
-
-  content.push({
-    type: 'text',
-    text: 'Extract ALL tagged piping components from these ' + uploadedFiles.length + ' drawing page(s). Return the complete BOM as specified in the JSON format.'
-  });
+  // Send the raw files; the server builds the request to Claude
+  const files = uploadedFiles.map(f => ({ media_type: f.type || 'image/jpeg', data: f.base64 }));
 
   try {
     const resp = await fetch('/api/takeoff', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ messages: [{ role: 'user', content }] })
+      body: JSON.stringify({ files })
     });
 
     const data = await resp.json();
