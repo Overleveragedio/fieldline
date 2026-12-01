@@ -117,20 +117,77 @@
     hexNut(g, cx + 20 * s, cy - 36 * s, 50 * s, 72 * s);                 // thread end hex
   }
 
-  function stud(g, x, y, len, d, s) {
-    band(g, x, y - d / 2, len, d, 74, 34, false);
-    g.strokeStyle = col(28, 30, 0.85); g.lineWidth = 1.4;           // threads
-    for (let tx = x + 3; tx < x + len - 2; tx += 5 * s) {
-      g.beginPath(); g.moveTo(tx, y - d / 2); g.lineTo(tx + 3 * s, y + d / 2); g.stroke();
+  // Threaded stud along the x-axis, centred on (0,0) of the current transform
+  function threadedRod(g, len, d, s) {
+    const c = 5 * s; // chamfer at the tips
+    const body = new Path2D();
+    body.moveTo(-len / 2 + c, -d / 2); body.lineTo(len / 2 - c, -d / 2); body.lineTo(len / 2, -d / 2 + c);
+    body.lineTo(len / 2, d / 2 - c); body.lineTo(len / 2 - c, d / 2); body.lineTo(-len / 2 + c, d / 2);
+    body.lineTo(-len / 2, d / 2 - c); body.lineTo(-len / 2, -d / 2 + c); body.closePath();
+    const gr = g.createLinearGradient(0, -d / 2, 0, d / 2);
+    gr.addColorStop(0, col(58)); gr.addColorStop(0.3, col(80)); gr.addColorStop(0.65, col(50)); gr.addColorStop(1, col(28));
+    g.fillStyle = gr; g.fill(body);
+    // threads: alternating root/crest columns aligned to the pixel grid so they stay crisp
+    g.save(); g.clip(body);
+    const m = g.getTransform();
+    const start = Math.floor((m.e - len / 2) / (2 * CELL)) * 2 * CELL - m.e;
+    for (let x = start; x < len / 2; x += 2 * CELL) {
+      g.fillStyle = col(26, 30, 0.75); g.fillRect(x, -d / 2, CELL, d);
     }
+    g.restore();
   }
+
+  // Heavy hex nut seen from the side (across corners: three faces), with washer
+  function sideNut(g, x, w, h, s) {
+    const wa = Math.max(8 * s, 2 * CELL), wh = h * 1.1;     // washer
+    band(g, x - w / 2 - wa, -wh / 2, wa, wh, 70, 36, true);
+    const c = 7 * s, x0 = x - w / 2;
+    const faces = [[0, 0.27, 76, 54], [0.27, 0.73, 62, 40], [0.73, 1, 44, 24]];
+    g.save();
+    const outline = new Path2D();
+    outline.moveTo(x0, -h / 2 + c); outline.lineTo(x0 + c * 0.6, -h / 2); outline.lineTo(x0 + w - c * 0.6, -h / 2); outline.lineTo(x0 + w, -h / 2 + c);
+    outline.lineTo(x0 + w, h / 2 - c); outline.lineTo(x0 + w - c * 0.6, h / 2); outline.lineTo(x0 + c * 0.6, h / 2); outline.lineTo(x0, h / 2 - c); outline.closePath();
+    g.clip(outline);
+    faces.forEach(([a, b, l, d]) => {
+      const gr = g.createLinearGradient(0, -h / 2, 0, h / 2);
+      gr.addColorStop(0, col(l)); gr.addColorStop(1, col(d));
+      g.fillStyle = gr; g.fillRect(x0 + a * w, -h / 2, (b - a) * w + 0.5, h);
+    });
+    g.fillStyle = col(20, 30, 0.9);                          // face edges
+    g.fillRect(x0 + 0.27 * w, -h / 2, 1.4 * s, h); g.fillRect(x0 + 0.73 * w, -h / 2, 1.4 * s, h);
+    g.restore();
+  }
+
+  // Hex nut face-on: chamfered hexagon with a threaded bore
+  function faceNut(g, cx, cy, r, s) {
+    const hex = new Path2D();
+    for (let i = 0; i < 6; i++) {
+      const a = Math.PI / 6 + i * Math.PI / 3;
+      const px = cx + r * Math.cos(a), py = cy + r * Math.sin(a);
+      i ? hex.lineTo(px, py) : hex.moveTo(px, py);
+    }
+    hex.closePath();
+    const gr = g.createLinearGradient(cx - r, cy - r, cx + r, cy + r);
+    gr.addColorStop(0, col(78)); gr.addColorStop(0.5, col(56)); gr.addColorStop(1, col(30));
+    g.fillStyle = gr; g.fill(hex);
+    g.fillStyle = col(68); g.beginPath(); g.arc(cx, cy, r * 0.84, 0, Math.PI * 2); g.fill();   // chamfer ring
+    const fr = g.createLinearGradient(cx - r, cy - r, cx + r, cy + r);
+    fr.addColorStop(0, col(70)); fr.addColorStop(1, col(40));
+    g.fillStyle = fr; g.beginPath(); g.arc(cx, cy, r * 0.76, 0, Math.PI * 2); g.fill();
+    g.fillStyle = col(14, 40); g.beginPath(); g.arc(cx, cy, r * 0.42, 0, Math.PI * 2); g.fill(); // bore
+    g.strokeStyle = col(46, 30, 0.9); g.lineWidth = 1.6 * s;
+    g.beginPath(); g.arc(cx, cy, r * 0.36, 0, Math.PI * 2); g.stroke();                         // thread ring
+  }
+
   function paintStuds(g, cx, cy, s) {
-    stud(g, cx - 150 * s, cy - 38 * s, 300 * s, 22 * s, s);
-    stud(g, cx - 130 * s, cy + 42 * s, 300 * s, 22 * s, s);
-    hexNut(g, cx - 118 * s, cy - 38 * s - 34 * s, 40 * s, 68 * s);
-    hexNut(g, cx + 76 * s, cy - 38 * s - 34 * s, 40 * s, 68 * s);
-    hexNut(g, cx - 96 * s, cy + 42 * s - 34 * s, 40 * s, 68 * s);
-    hexNut(g, cx + 98 * s, cy + 42 * s - 34 * s, 40 * s, 68 * s);
+    s *= 1.12;
+    g.save();
+    g.translate(cx - 50 * s, cy);
+    threadedRod(g, 250 * s, 32 * s, s);
+    sideNut(g, -70 * s, 48 * s, 84 * s, s);
+    sideNut(g, 66 * s, 48 * s, 84 * s, s);
+    g.restore();
+    faceNut(g, cx + 138 * s, cy, 46 * s, s);
   }
 
   const DEFS = [
