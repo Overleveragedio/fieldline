@@ -495,6 +495,93 @@ app.post('/api/feedback', jsonSmall, rateLimit('feedback', 60), (req, res) => {
   }
 });
 
+// ─── Claude streaming helper ─────────────────────────────────────────────────
+// Streams one Messages API call, forwards text as it arrives, and rebuilds the
+// full assistant content (text, server tool calls, search results) so a paused
+// turn can be sent back. Enforces an idle timeout and an overall timeout.
+const MAX_CONTINUATIONS = 3;
+const IDLE_TIMEOUT_MS = parseInt(process.env.IDLE_TIMEOUT_MS, 10) || 60_000;      // no data for this long → give up
+const TOTAL_TIMEOUT_MS = parseInt(process.env.TOTAL_TIMEOUT_MS, 10) || 180_000;   // hard cap per call
+
+function streamClaude(body, { signal, beta, onText } = {}) {
+  return new Promise(async (resolve, reject) => {
+    const ctl = new AbortController();
+    let settled = false, timedOut = false, idleT, totalT;
+    const settle = (fn, v) => { if (settled) return; settled = true; clearTimeout(idleT); clearTimeout(totalT); fn(v); };
+    const timeout = () => { timedOut = true; ctl.abort(); const e = new Error('Timed out waiting for Claude'); e.code = 'TIMEOUT'; settle(reject, e); };
+    const bumpIdle = () => { clearTimeout(idleT); idleT = setTimeout(timeout, IDLE_TIMEOUT_MS); };
+    totalT = setTimeout(timeout, TOTAL_TIMEOUT_MS);
+    bumpIdle();
+    const onParentAbort = () => { ctl.abort(); const e = new Error('Client disconnected'); e.code = 'ABORTED'; settle(reject, e); };
+    if (signal) { if (signal.aborted) return onParentAbort(); signal.addEventListener('abort', onParentAbort, { once: true }); }
+
+    let upstream;
+    try {
+      const headers = { 'Content-Type': 'application/json', 'x-api-key': API_KEY, 'anthropic-version': '2023-06-01' };
+      if (beta) headers['anthropic-beta'] = beta;
+      upstream = await fetch(`${ANTHROPIC_BASE_URL}/v1/messages`, {
+        method: 'POST', signal: ctl.signal, headers, body: JSON.stringify({ ...body, stream: true }),
+      });
+    } catch (err) {
+      if (settled) return;
+      err.code = timedOut ? 'TIMEOUT' : 'UPSTREAM';
+      return settle(reject, err);
+    }
+    if (!upstream.ok) {
+      const data = await upstream.json().catch(() => ({}));
+      const e = new Error(`HTTP ${upstream.status}: ${data.error?.message || 'upstream error'}`);
+      e.code = 'UPSTREAM'; e.status = upstream.status;
+      return settle(reject, e);
+    }
+
+    const blocks = [];
+    let stopReason = null, usage = null, buffer = '';
+    upstream.body.on('data', (chunk) => {
+      bumpIdle();
+      buffer += chunk.toString();
+      const lines = buffer.split('\n');
+      buffer = lines.pop();
+      for (const line of lines) {
+        if (!line.startsWith('data: ')) continue;
+        let ev; try { ev = JSON.parse(line.slice(6)); } catch { continue; }
+        switch (ev.type) {
+          case 'content_block_start': {
+            const b = { ...ev.content_block };
+            if (b.type === 'text') b.text = b.text || '';
+            if (b.type === 'server_tool_use' || b.type === 'tool_use') { b._json = ''; }
+            blocks[ev.index] = b;
+            break;
+          }
+          case 'content_block_delta': {
+            const b = blocks[ev.index]; if (!b) break;
+            const d = ev.delta || {};
+            if (d.type === 'text_delta') { b.text += d.text; if (onText) onText(d.text); }
+            else if (d.type === 'input_json_delta') b._json += d.partial_json || '';
+            else if (d.type === 'citations_delta') (b.citations = b.citations || []).push(d.citation);
+            break;
+          }
+          case 'content_block_stop': {
+            const b = blocks[ev.index];
+            if (b && '_json' in b) { try { b.input = b._json ? JSON.parse(b._json) : (b.input || {}); } catch { b.input = b.input || {}; } delete b._json; }
+            break;
+          }
+          case 'message_delta':
+            if (ev.delta?.stop_reason) stopReason = ev.delta.stop_reason;
+            if (ev.usage) usage = ev.usage;
+            break;
+          case 'error': {
+            const e = new Error(ev.error?.message || 'stream error'); e.code = 'UPSTREAM';
+            settle(reject, e); ctl.abort();
+            break;
+          }
+        }
+      }
+    });
+    upstream.body.on('end', () => settle(resolve, { stopReason, content: blocks.filter(Boolean), usage }));
+    upstream.body.on('error', (err) => { if (!settled) { err.code = timedOut ? 'TIMEOUT' : 'UPSTREAM'; settle(reject, err); } });
+  });
+}
+
 // ─── Streaming search endpoint ───────────────────────────────────────────────
 // The browser sends only form fields (part number, category, region, photo).
 // Model, prompt, tools and output length are all fixed here.
@@ -547,82 +634,50 @@ app.post('/api/search/stream', jsonSmall, rateLimit('search', SEARCHES_PER_HOUR)
     }
   }
 
+  const fail = (msg) => { send({ error: msg }); done(); };
+  const body = {
+    model:      MODEL,
+    max_tokens: SEARCH_MAX_TOKENS,
+    system:     systemPromptWithFacts(request.facts),
+    tools:      [{ type: 'web_search_20250305', name: 'web_search', max_uses: WEB_SEARCH_MAX_USES }],
+    messages:   request.messages,
+  };
+
+  let fullText = '';
+  let stopReason = null;
   try {
-    const upstream = await fetch(`${ANTHROPIC_BASE_URL}/v1/messages`, {
-      method: 'POST',
-      signal: controller.signal,
-      headers: {
-        'Content-Type':      'application/json',
-        'x-api-key':         API_KEY,
-        'anthropic-version': '2023-06-01',
-        'anthropic-beta':    'web-search-2025-03-05',
-      },
-      body: JSON.stringify({
-        model:      MODEL,
-        max_tokens: SEARCH_MAX_TOKENS,
-        system:     systemPromptWithFacts(request.facts),
-        tools:      [{ type: 'web_search_20250305', name: 'web_search', max_uses: WEB_SEARCH_MAX_USES }],
-        messages:   request.messages,
-        stream:     true,
-      }),
-    });
-
-    if (!upstream.ok) {
-      const errData = await upstream.json().catch(() => ({}));
-      console.error('Anthropic API error:', upstream.status, errData.error?.message);
-      send({ error: 'The search service is temporarily unavailable. Please try again.' });
-      return done();
+    // A long web-search turn can come back as "pause_turn"; send it back to let Claude finish.
+    for (let attempt = 0; attempt <= MAX_CONTINUATIONS; attempt++) {
+      const r = await streamClaude(body, {
+        signal: controller.signal,
+        beta: 'web-search-2025-03-05',
+        onText: (t) => { fullText += t; send({ type: 'text', text: t }); },
+      });
+      stopReason = r.stopReason;
+      if (stopReason !== 'pause_turn') break;
+      body.messages = [...body.messages, { role: 'assistant', content: r.content }];
+      // The paused assistant content is resent as-is; keep merging into the same turn
+      if (body.messages.length > 2) {
+        const [u, ...as] = body.messages;
+        body.messages = [u, { role: 'assistant', content: as.flatMap(m => m.content) }];
+      }
+      console.log(`Search paused by API — continuing (${attempt + 1}/${MAX_CONTINUATIONS})`);
     }
-
-    let fullText = '';
-    let stopReason = null;
-    let buffer = '';
-    const reader = upstream.body;
-
-    reader.on('data', (chunk) => {
-      buffer += chunk.toString();
-      const lines = buffer.split('\n');
-      buffer = lines.pop();
-      for (const line of lines) {
-        if (!line.startsWith('data: ')) continue;
-        const jsonStr = line.slice(6).trim();
-        if (jsonStr === '[DONE]') continue;
-        try {
-          const event = JSON.parse(jsonStr);
-          if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta') {
-            fullText += event.delta.text;
-            send({ type: 'text', text: event.delta.text });
-          } else if (event.type === 'message_delta' && event.delta?.stop_reason) {
-            stopReason = event.delta.stop_reason;
-          }
-        } catch { /* skip unparseable events */ }
-      }
-    });
-
-    reader.on('end', () => {
-      if (stopReason && stopReason !== 'end_turn') {
-        console.warn(`Search ended early: stop_reason=${stopReason}`);
-        send({ type: 'notice', stop_reason: stopReason });
-      }
-      finish(fullText, false);
-      // Save complete, well-formed answers for reuse
-      if (request.cacheKey && stopReason === 'end_turn' && looksComplete(fullText)) {
-        try { putCached.run(request.cacheKey, fullText, Date.now()); } catch (e) { console.warn('Cache save failed:', e.message); }
-      }
-    });
-
-    reader.on('error', (err) => {
-      if (controller.signal.aborted) return; // client left — nothing to send
-      console.error('Stream error:', err.message);
-      send({ error: 'The search was interrupted. Please try again.' });
-      done();
-    });
-
   } catch (err) {
-    if (controller.signal.aborted) return;
-    console.error('Stream proxy error:', err.message);
-    send({ error: 'The search service is temporarily unavailable. Please try again.' });
-    done();
+    if (controller.signal.aborted) return;                      // the user left — nothing to send
+    console.error('Search failed:', err.code || '', err.message);
+    if (err.code === 'TIMEOUT') return fail('The search took too long and was stopped. Please try again — adding the manufacturer or size usually makes it faster.');
+    if (err.code === 'UPSTREAM') return fail('The search service is temporarily unavailable. Please try again in a moment.');
+    return fail('The search was interrupted. Please try again.');
+  }
+
+  if (stopReason && stopReason !== 'end_turn') {
+    console.warn(`Search ended early: stop_reason=${stopReason}`);
+    send({ type: 'notice', stop_reason: stopReason });
+  }
+  finish(fullText, false);
+  if (request.cacheKey && stopReason === 'end_turn' && looksComplete(fullText)) {
+    try { putCached.run(request.cacheKey, fullText, Date.now()); } catch (e) { console.warn('Cache save failed:', e.message); }
   }
 });
 
