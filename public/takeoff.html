@@ -811,6 +811,34 @@
       font-size: 28px;
     }
   }
+
+  /* ═══ Takeoff v2 ═══ */
+  .tk-bar { height: 6px; background: var(--border); border-radius: 99px; margin-top: 10px; overflow: hidden; }
+  .tk-bar-fill { height: 100%; width: 0; background: var(--amber); border-radius: 99px; transition: width .4s ease; }
+  .tk-sheets { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 6px 14px; margin-top: 18px; }
+  .tk-sheet { font-family: var(--mono); font-size: 11px; color: var(--text-dim); display: flex; gap: 8px; align-items: center; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .tk-sheet b { font-weight: 500; width: 14px; text-align: center; flex: none; }
+  .tk-sheet.done b { color: var(--steel); } .tk-sheet.error b { color: var(--danger); } .tk-sheet.working b { color: var(--amber); }
+  .tk-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 22px; padding: 14px 18px; border: 1px solid var(--border-bright); border-radius: 10px; background: var(--bg); margin-bottom: 18px; font-family: var(--body); font-size: 14px; color: var(--text); }
+  .tk-controls label { display: inline-flex; align-items: center; gap: 8px; }
+  .tk-controls input, .tk-controls select { font-family: var(--body); font-size: 14px; padding: 6px 8px; border: 1px solid var(--border-bright); border-radius: 6px; background: var(--surface); color: var(--text-bright); }
+  .tk-controls input { width: 70px; }
+  .tk-controls .btn-export { margin: 0 0 0 auto; }
+  .tk-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 18px; }
+  .tk-stat { background: var(--bg); border: 1px solid var(--border-bright); border-radius: 10px; padding: 14px 16px; }
+  .tk-stat .k { font-family: var(--mono); font-size: 10px; letter-spacing: .12em; text-transform: uppercase; color: var(--text-dim); }
+  .tk-stat .v { font-family: var(--display); font-size: 28px; font-weight: 600; color: var(--text-bright); margin-top: 2px; }
+  .tk-warn { background: rgba(230,126,34,0.07); border: 1px solid rgba(230,126,34,0.35); border-radius: 10px; padding: 12px 16px; margin-bottom: 18px; font-family: var(--body); font-size: 13.5px; color: #8a4b12; }
+  .tk-warn li { margin: 3px 0 3px 18px; }
+  .tk-cat td { background: var(--surface); font-family: var(--mono); font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--amber); font-weight: 500; }
+  .tk-check { font-family: var(--mono); font-size: 10px; padding: 2px 6px; border-radius: 4px; background: rgba(230,126,34,0.12); color: #b9661d; white-space: nowrap; }
+  .tk-calc { font-family: var(--mono); font-size: 10px; padding: 2px 6px; border-radius: 4px; background: var(--amber-glow); color: var(--amber); white-space: nowrap; }
+  .tk-refs { font-family: var(--mono); font-size: 11px; color: var(--text-dim); }
+  .tk-toggle { background: none; border: none; color: var(--amber); font-family: var(--body); font-size: 14px; cursor: pointer; padding: 0; }
+  .bom-table td.tk-refs { white-space: normal; max-width: 140px; word-break: break-word; }
+  .bom-table { min-width: 760px; }
+  .results { max-width: 100%; }
+  @media (max-width: 1400px) { .logo-sub { display: none; } }
 </style>
 </head>
 <body>
@@ -834,7 +862,7 @@
   <div class="hero">
     <div class="hero-eyebrow">// AUTOMATED MATERIAL EXTRACTION</div>
     <h1 class="hero-title">Upload Drawings.<br><span>Extract Your BOM.</span></h1>
-    <p class="hero-desc">Upload P&IDs, isometrics, or spool sheets — the AI extracts every tagged component into a complete bill of materials.</p>
+    <p class="hero-desc">Upload isometrics, spool sheets or P&amp;IDs. Each sheet is read separately, then totalled exactly: pipe footage with cut allowance, fittings, flanges, valves, and gaskets &amp; bolting from the flanged joints.</p>
   </div>
 
   <!-- Upload panel -->
@@ -844,11 +872,11 @@
         <input type="file" id="fileInput" accept="image/*,.pdf" multiple />
         <div class="drop-icon">📐</div>
         <div class="drop-title">Drop drawing files here or click to browse</div>
-        <div class="drop-sub">Supports PDF, JPG, PNG — up to 10 files</div>
+        <div class="drop-sub">PDF (multi-page OK), JPG, PNG — up to 20 files / 40 sheets</div>
       </div>
 
       <div class="file-list" id="fileList"></div>
-      <div class="file-counter" id="fileCounter">0 / 10 files</div>
+      <div class="file-counter" id="fileCounter">0 / 20 files</div>
 
       <button class="btn-search" id="processBtn" onclick="processDrawings()" disabled>
         ⌕ &nbsp;PROCESS DRAWINGS
@@ -856,21 +884,17 @@
     </div>
   </div>
 
-  <!-- Loading -->
+  <!-- Progress -->
   <div class="loading-panel" id="loadingPanel">
     <div class="loading-header">
       <div class="spinner"></div>
-      <div>
-        <div class="loading-label">Processing uploaded drawings...</div>
-        <div style="font-family:var(--mono);font-size:11px;color:var(--text-dim);margin-top:4px;letter-spacing:0.03em;">This can take up to 60 seconds — we're analyzing multiple pages.</div>
+      <div style="flex:1">
+        <div class="loading-label" id="progressLabel">Uploading drawings…</div>
+        <div class="tk-bar"><div class="tk-bar-fill" id="progressFill"></div></div>
+        <div style="font-family:var(--mono);font-size:11px;color:var(--text-dim);margin-top:6px;letter-spacing:0.03em;">Each sheet takes about 20–60 seconds. Two sheets are read at a time.</div>
       </div>
     </div>
-    <div class="loading-steps" id="loadingSteps">
-      <div class="loading-step active"><span class="step-icon">◉</span> Analyzing uploaded drawings...</div>
-      <div class="loading-step"><span class="step-icon">○</span> Identifying tagged components...</div>
-      <div class="loading-step"><span class="step-icon">○</span> Extracting specifications...</div>
-      <div class="loading-step"><span class="step-icon">○</span> Building material list...</div>
-    </div>
+    <div class="tk-sheets" id="sheetList"></div>
   </div>
 
   <!-- Error -->
@@ -884,7 +908,8 @@
 <script>
 // State
 let uploadedFiles = [];
-const MAX_FILES = 10;
+const MAX_FILES = 20;
+const MAX_TOTAL_BYTES = 36 * 1024 * 1024; // keeps the upload under the server limit
 
 // DOM refs
 const dropZone = document.getElementById('dropZone');
@@ -915,6 +940,11 @@ function handleFiles(filesList) {
     if (uploadedFiles.length >= MAX_FILES) {
       alert('Maximum ' + MAX_FILES + ' files allowed.');
       break;
+    }
+    const total = uploadedFiles.reduce((n, f) => n + f.size, 0);
+    if (total + file.size > MAX_TOTAL_BYTES) {
+      alert(file.name + ' would push this takeoff over 36 MB. Split the package into two takeoffs.');
+      continue;
     }
     if (!file.type.startsWith('image/') && file.type !== 'application/pdf') {
       alert(file.name + ' is not a supported file type. Use PDF, JPG, or PNG.');
@@ -969,213 +999,174 @@ function escHtml(str) {
   return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/<cite[^>]*>|<\/cite>/gi, '');
 }
 
-// Loading
-let stepTimer;
-function startLoading() {
-  loadingPanel.classList.add('visible');
-  results.classList.remove('visible');
-  errorPanel.classList.remove('visible');
-  const steps = document.querySelectorAll('.loading-step');
-  steps.forEach(s => { s.classList.remove('active','done'); });
-  steps[0].classList.add('active');
-  let idx = 0;
-  stepTimer = setInterval(() => {
-    steps[idx].classList.remove('active');
-    steps[idx].classList.add('done');
-    steps[idx].querySelector('.step-icon').textContent = '\u2713';
-    idx++;
-    if (idx < steps.length) {
-      steps[idx].classList.add('active');
-      steps[idx].querySelector('.step-icon').textContent = '\u25C9';
-    } else {
-      clearInterval(stepTimer);
-    }
-  }, 3000);
-}
+// ─── Takeoff job: upload → per-sheet progress → compiled BOM ───────────────
+let jobId = null, lastResult = null, lastSheets = [], pollTimer = null;
+const progressLabel = () => document.getElementById('progressLabel');
 
-function stopLoading() {
-  clearInterval(stepTimer);
+function showError(msg) {
   loadingPanel.classList.remove('visible');
-}
-
-// API call
-async function processDrawings() {
-  if (uploadedFiles.length === 0) return;
-
-  startLoading();
-  processBtn.disabled = true;
-
-  // Send the raw files; the server builds the request to Claude
-  const files = uploadedFiles.map(f => ({ media_type: f.type || 'image/jpeg', data: f.base64 }));
-
-  try {
-    const resp = await fetch('/api/takeoff', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ files })
-    });
-
-    const data = await resp.json();
-    stopLoading();
-
-    if (!resp.ok) {
-      errorPanel.textContent = '\u26A0 Error: ' + (data.error || 'Unknown error');
-      errorPanel.classList.add('visible');
-      processBtn.disabled = false;
-      return;
-    }
-
-    // Extract text from response
-    const fullText = (data.content || []).filter(b => b.type === 'text').map(b => b.text).join('\n');
-    renderBOM(fullText);
-
-  } catch (err) {
-    stopLoading();
-    errorPanel.textContent = '\u26A0 Search error: ' + err.message;
-    errorPanel.classList.add('visible');
-  }
-
+  errorPanel.textContent = '⚠ ' + msg;
+  errorPanel.classList.add('visible');
   processBtn.disabled = false;
 }
 
-// Render BOM
-let lastBomData = null;
-
-function renderBOM(rawText) {
+async function processDrawings() {
+  if (uploadedFiles.length === 0) return;
+  processBtn.disabled = true;
+  errorPanel.classList.remove('visible');
+  results.classList.remove('visible');
   results.innerHTML = '';
+  loadingPanel.classList.add('visible');
+  progressLabel().textContent = 'Uploading drawings…';
+  document.getElementById('progressFill').style.width = '3%';
+  document.getElementById('sheetList').innerHTML = '';
 
-  // Strip cite tags and markdown fences
-  const clean = rawText.replace(/<cite[^>]*>|<\/cite>/gi, '').replace(/```json|```/g, '').trim();
-  const start = clean.indexOf('{');
-  const end = clean.lastIndexOf('}');
-
-  let data;
   try {
-    let jsonStr = clean.slice(start, end + 1);
-    // Try parsing as-is first
-    try {
-      data = JSON.parse(jsonStr);
-    } catch (e1) {
-      // Collapse newlines and retry
-      try {
-        data = JSON.parse(jsonStr.replace(/\r?\n/g, ' ').replace(/\s+/g, ' '));
-      } catch (e2) {
-        // Try fixing common issues: control chars inside strings
-        const sanitized = jsonStr.replace(/[\x00-\x1f]/g, (ch) => ch === '\t' ? '\\t' : ch === '\n' ? '\\n' : ch === '\r' ? '' : ' ');
-        data = JSON.parse(sanitized);
-      }
-    }
-  } catch {
-    // Fallback: show raw
-    results.innerHTML = '<div class="result-section"><div class="section-header"><span class="section-badge badge-spec">RAW</span><span class="section-title">AI RESPONSE</span></div><div class="section-body"><div class="raw-response">' + escHtml(rawText) + '</div></div></div>';
-    results.classList.add('visible');
-    return;
-  }
-
-  lastBomData = data;
-
-  // Drawing info banner
-  if (data.drawing_info) {
-    const di = data.drawing_info;
-    let html = '<div class="drawing-banner">';
-    if (di.title) html += '<div class="drawing-banner-item"><div class="drawing-banner-label">Drawing Title</div><div class="drawing-banner-value">' + escHtml(di.title) + '</div></div>';
-    if (di.drawing_number) html += '<div class="drawing-banner-item"><div class="drawing-banner-label">Drawing #</div><div class="drawing-banner-value">' + escHtml(di.drawing_number) + '</div></div>';
-    if (di.revision) html += '<div class="drawing-banner-item"><div class="drawing-banner-label">Revision</div><div class="drawing-banner-value">' + escHtml(di.revision) + '</div></div>';
-    if (di.pages_processed) html += '<div class="drawing-banner-item"><div class="drawing-banner-label">Pages Processed</div><div class="drawing-banner-value">' + di.pages_processed + '</div></div>';
-    html += '</div>';
-    results.innerHTML += html;
-  }
-
-  // BOM table
-  if (data.bom && data.bom.length > 0) {
-    let html = '<div class="result-section"><div class="section-header"><span class="section-badge badge-priority">BOM</span><span class="section-title">BILL OF MATERIALS \u2014 ' + data.bom.length + ' ITEMS</span></div><div class="section-body">';
-    html += '<div class="bom-table-wrap"><table class="bom-table"><thead><tr>';
-    html += '<th>#</th><th>Tag</th><th>Qty</th><th>Size</th><th>Description</th><th>Material</th><th>Spec</th><th>Class/Schedule</th><th>End Conn.</th><th>Notes</th>';
-    html += '</tr></thead><tbody>';
-
-    data.bom.forEach((item, i) => {
-      html += '<tr>';
-      html += '<td>' + (item.line || i + 1) + '</td>';
-      html += '<td style="color:var(--amber);font-family:var(--mono);font-size:12px;">' + escHtml(item.tag || '\u2014') + '</td>';
-      html += '<td style="font-weight:600;color:var(--text-bright);">' + (item.qty || 1) + '</td>';
-      html += '<td>' + escHtml(item.size || '\u2014') + '</td>';
-      html += '<td>' + escHtml(item.description || '\u2014') + '</td>';
-      html += '<td style="font-size:12px;">' + escHtml(item.material || '\u2014') + '</td>';
-      html += '<td style="font-size:12px;">' + escHtml(item.spec || '\u2014') + '</td>';
-      html += '<td>' + escHtml(item.class_schedule || '\u2014') + '</td>';
-      html += '<td>' + escHtml(item.end_connections || '\u2014') + '</td>';
-      html += '<td style="font-size:12px;color:var(--text-dim);">' + escHtml(item.notes || '') + '</td>';
-      html += '</tr>';
+    const resp = await fetch('/api/takeoff/jobs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ files: uploadedFiles.map(f => ({ name: f.name, media_type: f.type || 'image/jpeg', data: f.base64 })) }),
     });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) return showError(data.error || 'Upload failed');
+    jobId = data.job_id;
+    poll();
+  } catch (err) {
+    showError('Upload failed: ' + err.message);
+  }
+}
 
-    html += '</tbody></table></div>';
-    html += '<button class="btn-export" onclick="exportExcel()">\u2913 Export Excel</button>';
-    html += '</div></div>';
-    results.innerHTML += html;
+function controlsQuery() {
+  const a = document.getElementById('tkAllowance'), j = document.getElementById('tkJoint');
+  return `?allowance=${a ? encodeURIComponent(a.value || 0) : 5}&joint=${j ? j.value : 21}`;
+}
+
+async function poll() {
+  clearTimeout(pollTimer);
+  try {
+    const resp = await fetch('/api/takeoff/jobs/' + jobId + controlsQuery());
+    const data = await resp.json();
+    if (!resp.ok) return showError(data.error || 'Lost track of this takeoff');
+    renderProgress(data);
+    if (data.status === 'done') {
+      loadingPanel.classList.remove('visible');
+      processBtn.disabled = false;
+      lastSheets = data.sheets;
+      renderBOM(data.result);
+      return;
+    }
+  } catch (err) { /* network blip — keep polling */ }
+  pollTimer = setTimeout(poll, 2000);
+}
+
+function renderProgress(data) {
+  const { done, total } = data.progress;
+  progressLabel().textContent = done < total ? `Reading sheet ${Math.min(done + 1, total)} of ${total}…` : 'Totalling…';
+  document.getElementById('progressFill').style.width = Math.max(3, Math.round(100 * done / total)) + '%';
+  const icon = { queued: '○', working: '◉', done: '✓', error: '✕' };
+  document.getElementById('sheetList').innerHTML = data.sheets.map(s =>
+    `<div class="tk-sheet ${s.status}" title="${escHtml(s.error || '')}"><b>${icon[s.status]}</b>${escHtml(s.ref)}${s.drawing_type ? ' · ' + escHtml(typeName(s.drawing_type)) : ''}</div>`).join('');
+}
+
+const typeName = (t) => ({ isometric: 'Iso', pid: 'P&ID', line_list: 'Line list', bom_table_only: 'BOM table', other: 'Other' }[t] || t);
+const fmtQty = (l) => l.qty == null ? '<span class="tk-check">?</span>' : (l.unit === 'ft' ? l.qty.toLocaleString('en-CA') + ' ft' : l.qty.toLocaleString('en-CA'));
+
+async function recompute() {
+  if (!jobId) return;
+  const resp = await fetch('/api/takeoff/jobs/' + jobId + controlsQuery());
+  const data = await resp.json();
+  if (resp.ok && data.result) renderBOM(data.result, true);
+}
+
+function renderBOM(r, keepControls) {
+  lastResult = r;
+  const allowance = r.assumptions.cut_allowance_pct, joint = r.assumptions.joint_length_ft;
+  const readSheets = lastSheets.filter(s => s.status === 'done').length;
+
+  let html = '';
+  if (!keepControls) {
+    html += `<div class="tk-controls" id="tkControls">
+      <label>Pipe cut allowance <input id="tkAllowance" type="number" min="0" max="50" step="0.5" value="${allowance}"> %</label>
+      <label>Pipe joint length <select id="tkJoint">${[20, 21, 40].map(v => `<option value="${v}" ${v === joint ? 'selected' : ''}>${v} ft</option>`).join('')}</select></label>
+      <button class="btn-export" onclick="exportExcel()">⤓ Export Excel</button>
+    </div><div id="tkBody"></div>`;
+    results.innerHTML = html;
+    document.getElementById('tkAllowance').addEventListener('change', recompute);
+    document.getElementById('tkJoint').addEventListener('change', recompute);
   }
 
-  // Extraction notes
-  if (data.extraction_notes) {
-    results.innerHTML += '<div class="notes-panel"><div class="notes-panel-title">\u2691 Extraction Notes</div>' + escHtml(data.extraction_notes) + '</div>';
-  }
+  const pipeLines = r.lines.filter(l => l.category === 'pipe');
+  let body = `<div class="tk-stats">
+      <div class="tk-stat"><div class="k">Sheets read</div><div class="v">${readSheets} / ${lastSheets.length}</div></div>
+      <div class="tk-stat"><div class="k">BOM lines</div><div class="v">${r.totals.line_count}</div></div>
+      <div class="tk-stat"><div class="k">Pipe (incl. ${allowance}%)</div><div class="v">${r.totals.pipe_ft.toLocaleString('en-CA')} ft</div></div>
+      <div class="tk-stat"><div class="k">Lines to check</div><div class="v">${r.totals.flagged}</div></div>
+    </div>`;
+  if (r.warnings.length) body += `<div class="tk-warn"><b>Before you quote</b><ul>${r.warnings.map(w => `<li>${escHtml(w)}</li>`).join('')}</ul></div>`;
 
+  body += `<div class="result-section"><div class="section-header"><span class="section-badge badge-priority">BOM</span><span class="section-title">BILL OF MATERIALS — ${r.lines.length} LINES</span></div><div class="section-body">
+    <div class="bom-table-wrap"><table class="bom-table"><thead><tr>
+      <th>Qty</th><th>Size</th><th>Description</th><th>Material</th><th>Class / Sch</th><th>Ends</th><th>Tags</th><th>Sheets</th>
+    </tr></thead><tbody>`;
+  let cat = null;
+  for (const l of r.lines) {
+    if (l.category !== cat) { cat = l.category; body += `<tr class="tk-cat"><td colspan="8">${escHtml(l.category_label)}</td></tr>`; }
+    const extra = l.category === 'pipe' && l.joints != null ? `<div class="tk-refs">${l.net_ft} ft net + ${allowance}% → ${l.joints} × ${joint} ft joints</div>` : '';
+    const badges = (l.calculated ? '<span class="tk-calc">CALC</span> ' : '') + (l.flags.length ? `<span class="tk-check" title="${escHtml(l.flags.join(' • '))}">CHECK</span>` : '');
+    body += `<tr>
+      <td style="font-weight:600;color:var(--text-bright);white-space:nowrap">${fmtQty(l)}</td>
+      <td style="white-space:nowrap">${escHtml(l.size || '—')}</td>
+      <td>${badges ? badges + ' ' : ''}${escHtml(l.description || '—')}${extra}${l.flags.length ? `<div class="tk-refs" style="color:#b9661d">${escHtml(l.flags.join(' • '))}</div>` : ''}</td>
+      <td style="font-size:12px">${escHtml(l.material || '—')}</td>
+      <td>${escHtml(l.rating || '—')}</td>
+      <td style="font-size:12px">${escHtml(l.end_connection || '—')}</td>
+      <td class="tk-refs">${escHtml(l.tags || '')}</td>
+      <td class="tk-refs">${escHtml(l.sheets.join(', '))}</td></tr>`;
+  }
+  body += `</tbody></table></div></div></div>`;
+
+  // Per-sheet summary for traceability
+  body += `<div class="result-section"><div class="section-header"><span class="section-badge badge-spec">SHEETS</span><span class="section-title">DRAWINGS READ</span></div><div class="section-body">
+    <div class="bom-table-wrap"><table class="bom-table"><thead><tr><th>Sheet</th><th>Type</th><th>Drawing #</th><th>Rev</th><th>Items</th><th>Notes</th></tr></thead><tbody>
+    ${lastSheets.map(s => `<tr><td class="tk-refs">${escHtml(s.ref)}</td><td>${s.status === 'error' ? '<span class="tk-check">NOT READ</span>' : escHtml(typeName(s.drawing_type || ''))}</td>
+      <td>${escHtml(s.drawing_number || '—')}</td><td>${escHtml(s.revision || '—')}</td><td>${s.item_count}</td>
+      <td style="font-size:12px;color:var(--text-dim)">${escHtml(s.error || s.notes || '')}</td></tr>`).join('')}
+    </tbody></table></div></div></div>`;
+
+  document.getElementById('tkBody').innerHTML = body;
   results.classList.add('visible');
 }
 
-// CSV export
+// ─── Excel export: Summary (by category), Detail (per sheet), Sheets, Notes ─
 function exportExcel() {
-  if (!lastBomData || !lastBomData.bom) return;
-
-  const headers = ['Line','Tag','Qty','Size','Description','Material','Spec','Class/Schedule','End Connections','Notes'];
-  const rows = lastBomData.bom.map(item => [
-    item.line || '',
-    item.tag || '',
-    item.qty || '',
-    item.size || '',
-    item.description || '',
-    item.material || '',
-    item.spec || '',
-    item.class_schedule || '',
-    item.end_connections || '',
-    item.notes || ''
-  ]);
-
-  const wsData = [headers, ...rows];
-  const ws = XLSX.utils.aoa_to_sheet(wsData);
-
-  // Auto-size columns
-  ws['!cols'] = headers.map((h, i) => {
-    const maxLen = Math.max(h.length, ...rows.map(r => String(r[i] || '').length));
-    return { wch: Math.min(maxLen + 2, 40) };
-  });
-
-  // Bold header row
-  for (let c = 0; c < headers.length; c++) {
-    const cell = ws[XLSX.utils.encode_cell({ r: 0, c })];
-    if (cell) cell.s = { font: { bold: true } };
-  }
-
+  if (!lastResult) return;
+  const r = lastResult, A = r.assumptions;
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, 'BOM Takeoff');
+  const autosize = (rows) => rows[0].map((_, i) => ({ wch: Math.min(48, Math.max(8, ...rows.map(row => String(row[i] ?? '').length + 2))) }));
 
-  // Add drawing info sheet if available
-  if (lastBomData.drawing_info) {
-    const di = lastBomData.drawing_info;
-    const infoData = [
-      ['Drawing Title', di.title || ''],
-      ['Drawing Number', di.drawing_number || ''],
-      ['Revision', di.revision || ''],
-      ['Pages Processed', di.pages_processed || ''],
-      ['', ''],
-      ['Extraction Notes', lastBomData.extraction_notes || '']
-    ];
-    const wsInfo = XLSX.utils.aoa_to_sheet(infoData);
-    wsInfo['!cols'] = [{ wch: 18 }, { wch: 60 }];
-    XLSX.utils.book_append_sheet(wb, wsInfo, 'Drawing Info');
-  }
+  const sum = [['Category', 'Qty', 'Unit', 'Size', 'Description', 'Material', 'Class / Sch', 'Ends', 'Pipe net ft', 'Joints', 'Tags', 'Sheets', 'Calculated', 'Check']];
+  for (const l of r.lines) sum.push([l.category_label, l.qty ?? '?', l.unit, l.size, l.description, l.material, l.rating, l.end_connection,
+    l.net_ft ?? '', l.joints ?? '', l.tags, l.sheets.join(', '), l.calculated ? 'Yes' : '', l.flags.join('; ')]);
+  const ws1 = XLSX.utils.aoa_to_sheet(sum); ws1['!cols'] = autosize(sum); ws1['!autofilter'] = { ref: ws1['!ref'] };
+  XLSX.utils.book_append_sheet(wb, ws1, 'BOM Summary');
 
-  XLSX.writeFile(wb, 'bom-takeoff-' + new Date().toISOString().slice(0,10) + '.xlsx');
-  URL.revokeObjectURL(url);
+  const det = [['Sheet', 'Category', 'Tag', 'Qty', 'Unit', 'Size', 'Description', 'Material', 'Class / Sch', 'Ends', 'Source', 'Confidence', 'Notes']];
+  for (const d of r.detail) if (!d.note_internal) det.push([d.sheet, d.category, d.tag, d.qty ?? '?', d.unit, d.size, d.description, d.material, d.rating, d.end_connection, d.source, d.confidence, d.notes]);
+  const ws2 = XLSX.utils.aoa_to_sheet(det); ws2['!cols'] = autosize(det); ws2['!autofilter'] = { ref: ws2['!ref'] };
+  XLSX.utils.book_append_sheet(wb, ws2, 'Detail by Sheet');
+
+  const sh = [['Sheet', 'Type', 'Drawing #', 'Rev', 'Title', 'Items', 'Status', 'Notes']];
+  for (const s of lastSheets) sh.push([s.ref, typeName(s.drawing_type || ''), s.drawing_number || '', s.revision || '', s.title || '', s.item_count, s.status === 'error' ? 'NOT READ' : 'Read', s.error || s.notes || '']);
+  const ws3 = XLSX.utils.aoa_to_sheet(sh); ws3['!cols'] = autosize(sh);
+  XLSX.utils.book_append_sheet(wb, ws3, 'Drawings');
+
+  const notes = [['Assumption', 'Value'], ['Pipe cut allowance', A.cut_allowance_pct + '%'], ['Pipe joint length', A.joint_length_ft + ' ft'],
+    ['Bolting', A.bolting_standard + ' stud charts; B7 studs, 2H heavy hex nuts unless spec says otherwise'], ['', ''], ['Before you quote', '']];
+  r.warnings.forEach(w => notes.push(['', w]));
+  const ws4 = XLSX.utils.aoa_to_sheet(notes); ws4['!cols'] = [{ wch: 22 }, { wch: 110 }];
+  XLSX.utils.book_append_sheet(wb, ws4, 'Assumptions');
+
+  XLSX.writeFile(wb, 'takeoff-' + new Date().toISOString().slice(0, 10) + '.xlsx');
 }
 </script>
 

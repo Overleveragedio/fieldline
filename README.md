@@ -98,6 +98,10 @@ proxy on port 80/443 for HTTPS.
 - **Learning loop**: users rate each result (👍/👎 + correction). Approve corrections in `/admin` → *Review queue*;
   they become verified knowledge injected into every matching search. Answers confirmed by 2+ visitors are added
   automatically. Add staff knowledge directly under *Verified knowledge* (per part, per manufacturer, or global).
+- **Takeoffs**: each PDF page / image is read separately (2 at a time) and the results are totalled in code
+  (`takeoff-logic.js`): tagged items counted once across sheets, pipe footage → cut allowance → joints, and
+  gaskets/studs/nuts from flanged-joint counts via the built-in ASME B16.5 RF table (Class 150/300/600, ½"–24").
+  `MAX_TAKEOFF_SHEETS` (default 40).
 - **Result cache**: `CACHE_DAYS` in `.env` (default 14)
 - **Admin logs**: set `ADMIN_TOKEN` in `.env`, then `curl -H "x-admin-token: <token>" https://yourdomain/api/admin/logs`
 - **Product type list**: add/remove options in the `<select id="typeSelect">` dropdown

@@ -748,100 +748,173 @@ app.get('/takeoff', (_req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'takeoff.html'));
 });
 
-// ─── BOM Takeoff API ─────────────────────────────────────────────────────────
-const BOM_SYSTEM_PROMPT = `You are an industrial piping BOM (Bill of Materials) extraction system. Your job is to analyze uploaded engineering drawings (P&IDs, isometrics, spool sheets, line lists) and extract a complete material takeoff.
+// ─── BOM Takeoff (one sheet at a time, totals in code) ───────────────────────
+// Flow: upload → split PDFs into single pages → Claude reads each sheet and
+// reports what it sees (no arithmetic) → takeoff-logic.js merges sheets, sums
+// quantities, converts pipe to footage/joints and calculates bolting.
+const { PDFDocument } = require('pdf-lib');
+const { compile: compileTakeoff } = require('./takeoff-logic');
 
-INSTRUCTIONS:
-1. Examine ALL uploaded drawing pages carefully.
-2. Identify every tagged piping component: valves, fittings, pipe spools, flanges, gaskets, bolting, strainers, instruments, specialties.
-3. For each item, extract: tag number, quantity, size, description, material, specification, schedule/class, end connections.
-4. Group identical items and sum their quantities.
-5. If a tag or specification is partially illegible or ambiguous, include it with a note — do NOT skip it.
-6. If the drawing contains a bill of materials table, cross-reference it with your visual extraction.
+const MAX_TAKEOFF_SHEETS = parseInt(process.env.MAX_TAKEOFF_SHEETS, 10) || 40;
+const TAKEOFF_CONCURRENCY = 2;
+const TAKEOFF_JOB_TTL_MS = 2 * 3600_000;
 
-Return ONLY a JSON object in this exact structure — no markdown, no preamble, no explanation:
+const SHEET_PROMPT = `You are a senior piping material estimator for an industrial PVF (pipe, valves, fittings, flanges) distributor. You will see ONE drawing sheet. Report exactly what is on it as JSON. Do NOT total across sheets, do NOT add allowances, do NOT invent anything — the software does all arithmetic.
 
+Step 1 — identify the drawing type:
+- "isometric": piping iso / spool sheet. Fittings are drawn as symbols and are usually NOT tagged; pipe runs have dimensions; there is often a BOM/material table.
+- "pid": P&ID. Shows valves, instruments and specialty items with tags. It does NOT show pipe lengths or most fittings.
+- "line_list" or "bom_table_only": a tabular list.
+- "other": GA/plot plan/detail/anything else.
+
+Step 2 — extract items by type:
+ISOMETRIC:
+- If the sheet has a BOM/material table, use it as the primary source (source "bom_table") and cross-check it against the drawing; note disagreements.
+- Otherwise count every fitting SYMBOL on the drawing, tagged or not (elbows 90/45, tees, reducers concentric/eccentric, caps, couplings, unions, olets, swages, nipples), every flange, every valve (source "drawing_count").
+- PIPE: one item per size/material/schedule with qty = total straight length on this sheet and unit "ft" (or "m" if the drawing is metric). Add up the run dimensions shown; if lengths are not readable, set qty null and explain in notes.
+PID:
+- List valves, instruments, control valves, relief valves, strainers and specialty items with their tags (source "tag"). Do NOT list pipe or fittings and do NOT guess lengths.
+
+Step 3 — flanged joints (bolted connections: flange-to-flange, flange-to-valve, flange-to-equipment nozzle):
+- Count them by size and pressure class in "flanged_joints". Each joint gets one gasket and one bolt set — the software calculates studs, nuts and gaskets from this, so do NOT also list gaskets or stud bolts as items.
+- EXCEPTION: if the sheet's own BOM table lists gaskets/bolts, set sheet.bolting_listed_on_sheet = true, list them as items with "from_bom_table": true, and leave flanged_joints empty.
+
+Rules:
+- Sizes as shown in inches (e.g. 2", 2-1/2", 4" x 2" for reducing items) or DN if metric.
+- rating = pressure class for flanges/valves (e.g. "Class 150") or schedule/wall for pipe and butt-weld fittings (e.g. "SCH 40", "STD").
+- material from the drawing or BOM (e.g. A106 Gr B, A234 WPB, A105, A182 F316L). If only a line class/spec code is shown (e.g. "A1A"), put the code in "spec" and leave material null — never guess materials.
+- qty must be a number you actually counted or read; use null if you cannot tell. Never default to 1.
+- confidence: "high" (clearly legible), "medium", or "low" (partly illegible/assumed).
+- If the sheet is too dense to finish, set sheet.incomplete = true.
+
+Return ONLY this JSON (no markdown):
 {
-  "drawing_info": {
-    "title": "Drawing title or description",
-    "drawing_number": "DWG number if visible",
-    "revision": "Rev letter/number if visible",
-    "pages_processed": 1
-  },
-  "bom": [
-    {
-      "line": 1,
-      "tag": "V-101",
-      "qty": 1,
-      "size": "2\\"",
-      "description": "Ball Valve, Full Port, Flanged",
-      "material": "A105 Body / 316SS Trim",
-      "spec": "ASME B16.34",
-      "class_schedule": "Class 150",
-      "end_connections": "RF Flanged",
-      "notes": ""
+  "sheet": { "drawing_type": "isometric|pid|line_list|bom_table_only|other", "drawing_number": "", "revision": "", "title": "",
+             "line_numbers": [], "spec_classes": [], "units": "imperial|metric", "has_bom_table": false,
+             "bolting_listed_on_sheet": false, "incomplete": false },
+  "items": [ { "category": "pipe|fitting|flange|valve|gasket|bolting|instrument|specialty|support|other",
+               "tag": "", "description": "", "size": "", "material": null, "spec": "", "rating": "", "end_connection": "",
+               "qty": 0, "unit": "ea|ft|m", "source": "bom_table|drawing_count|tag", "from_bom_table": false,
+               "confidence": "high|medium|low", "notes": "" } ],
+  "flanged_joints": [ { "size": "", "rating": "Class 150", "count": 0, "notes": "" } ],
+  "notes": "Anything an estimator should know about this sheet: illegible areas, spec breaks, field welds, items by others, BOM vs drawing disagreements."
+}`;
+
+const takeoffJobs = new Map();
+setInterval(() => {
+  const now = Date.now();
+  for (const [id, j] of takeoffJobs) if (now - j.createdAt > TAKEOFF_JOB_TTL_MS) takeoffJobs.delete(id);
+}, 600_000).unref();
+
+// Split uploaded files into single sheets (one PDF page or one image each)
+async function splitIntoSheets(files) {
+  const sheets = [];
+  for (const f of files) {
+    const source = base64File(f, DOC_TYPES);
+    const name = str(f.name, 200) || 'drawing';
+    if (source.media_type !== 'application/pdf') {
+      sheets.push({ file: name, page: 1, block: { type: 'image', source } });
+      continue;
     }
-  ],
-  "extraction_notes": "Summary of any ambiguities, illegible items, or assumptions made during extraction."
+    let doc = null;
+    try { doc = await PDFDocument.load(Buffer.from(source.data, 'base64'), { ignoreEncryption: true }); } catch {}
+    const pages = doc ? doc.getPageCount() : 0;
+    if (!doc || pages <= 1) {                       // single page or unsplittable — send as is
+      sheets.push({ file: name, page: 1, block: { type: 'document', source } });
+      continue;
+    }
+    for (let i = 0; i < pages; i++) {
+      const one = await PDFDocument.create();
+      const [pg] = await one.copyPages(doc, [i]);
+      one.addPage(pg);
+      const data = Buffer.from(await one.save()).toString('base64');
+      sheets.push({ file: name, page: i + 1, block: { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data } } });
+    }
+    if (sheets.length > MAX_TAKEOFF_SHEETS) break;
+  }
+  return sheets;
 }
 
-CRITICAL RULES:
-- Extract EVERY tagged item, not just a sample.
-- Never fabricate specifications. Use null if not determinable.
-- Return ONLY the JSON object. No markdown fences, no explanation text.
-- Be thorough — a missed item costs the project money.`;
+async function readSheet(job, sh, total) {
+  sh.status = 'working';
+  const body = {
+    model: MODEL,
+    max_tokens: TAKEOFF_MAX_TOKENS,
+    system: SHEET_PROMPT,
+    messages: [{ role: 'user', content: [sh.block, { type: 'text',
+      text: `Sheet ${sh.index + 1} of ${total} — file "${sh.file}", page ${sh.page}. Extract this sheet only. Return the JSON.` }] }],
+  };
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      let text = '';
+      const r = await streamClaude(body, { onText: t => { text += t; } });
+      const parsed = parseResult(text);
+      if (!parsed) throw Object.assign(new Error('Unreadable response'), { code: 'PARSE' });
+      if (r.stopReason === 'max_tokens') parsed.sheet = { ...(parsed.sheet || {}), incomplete: true };
+      sh.result = parsed;
+      sh.status = 'done';
+      sh.ref = parsed.sheet?.drawing_number ? `${parsed.sheet.drawing_number}${sh.page > 1 ? ` p.${sh.page}` : ''}` : sh.ref;
+      return;
+    } catch (err) {
+      console.warn(`Takeoff sheet ${sh.ref} attempt ${attempt} failed:`, err.code || '', err.message);
+      if (attempt === 2) { sh.status = 'error'; sh.error = err.code === 'TIMEOUT' ? 'Timed out reading this sheet' : 'Could not read this sheet'; }
+    }
+  }
+}
 
-app.post('/api/takeoff', jsonLarge, rateLimit('takeoff', TAKEOFFS_PER_HOUR), resolveUser, async (req, res) => {
-  let content;
+async function runTakeoffJob(job) {
+  const queue = [...job.sheets];
+  const worker = async () => { while (queue.length) await readSheet(job, queue.shift(), job.sheets.length); };
+  await Promise.all(Array.from({ length: TAKEOFF_CONCURRENCY }, worker));
+  for (const sh of job.sheets) delete sh.block;      // free memory once read
+  job.finishedAt = Date.now();
+  try {
+    const c = compileTakeoff(job.sheets);
+    insertSearchLog.run(job.ip, 'trial', `BOM Takeoff: ${job.sheets.length} sheet(s), ${c.totals.line_count} lines`, null, null, 'takeoff', null,
+      JSON.stringify({ sheets: job.sheets.map(s => ({ ref: s.ref, status: s.status, result: s.result })) }), 0, null, 0);
+  } catch (e) { console.warn('Takeoff log failed:', e.message); }
+}
+
+app.post('/api/takeoff/jobs', jsonLarge, rateLimit('takeoff', TAKEOFFS_PER_HOUR), resolveUser, async (req, res) => {
+  let sheets;
   try {
     const files = req.body?.files;
     if (!Array.isArray(files) || files.length === 0) throw new Error('Upload at least one drawing');
     if (files.length > 20) throw new Error('Maximum 20 files per takeoff');
-    content = files.map(f => {
-      const source = base64File(f, DOC_TYPES);
-      return { type: source.media_type === 'application/pdf' ? 'document' : 'image', source };
-    });
-    content.push({ type: 'text', text: `Extract ALL tagged piping components from these ${files.length} drawing page(s). Return the complete BOM as specified in the JSON format.` });
+    sheets = await splitIntoSheets(files);
+    if (sheets.length > MAX_TAKEOFF_SHEETS) throw new Error(`That's more than ${MAX_TAKEOFF_SHEETS} sheets. Split the package into smaller takeoffs.`);
   } catch (err) {
     return res.status(400).json({ error: err.message });
   }
+  const id = crypto.randomBytes(16).toString('hex');
+  const job = { id, createdAt: Date.now(), finishedAt: null, ip: req.ip || 'unknown',
+    sheets: sheets.map((s, i) => ({ ...s, index: i, ref: `${s.file}${s.page > 1 || sheets.filter(x => x.file === s.file).length > 1 ? ` p.${s.page}` : ''}`, status: 'queued', result: null })) };
+  takeoffJobs.set(id, job);
+  runTakeoffJob(job).catch(err => console.error('Takeoff job crashed:', err));
+  res.status(202).json({ job_id: id, sheets: job.sheets.map(s => ({ ref: s.ref, file: s.file, page: s.page })) });
+});
 
-  try {
-    const upstream = await fetch(`${ANTHROPIC_BASE_URL}/v1/messages`, {
-      method: 'POST',
-      headers: {
-        'Content-Type':      'application/json',
-        'x-api-key':         API_KEY,
-        'anthropic-version': '2023-06-01',
-      },
-      body: JSON.stringify({
-        model:      MODEL,
-        max_tokens: TAKEOFF_MAX_TOKENS,
-        system:     BOM_SYSTEM_PROMPT,
-        messages:   [{ role: 'user', content }],
-      }),
+// Poll progress; once finished, returns the compiled BOM. Changing the cut
+// allowance or joint length just recompiles — no AI call.
+app.get('/api/takeoff/jobs/:id', (req, res) => {
+  const job = takeoffJobs.get(String(req.params.id));
+  if (!job) return res.status(404).json({ error: 'This takeoff has expired. Please upload the drawings again.' });
+  const done = job.sheets.filter(s => s.status === 'done' || s.status === 'error').length;
+  const out = {
+    status: job.finishedAt ? 'done' : 'working',
+    progress: { done, total: job.sheets.length },
+    sheets: job.sheets.map(s => ({ ref: s.ref, file: s.file, page: s.page, status: s.status, error: s.error || null,
+      drawing_type: s.result?.sheet?.drawing_type || null, drawing_number: s.result?.sheet?.drawing_number || null,
+      revision: s.result?.sheet?.revision || null, title: s.result?.sheet?.title || null,
+      item_count: s.result?.items?.length || 0, notes: s.result?.notes || '' })),
+  };
+  if (job.finishedAt) {
+    out.result = compileTakeoff(job.sheets, {
+      cutAllowancePct: parseFloat(req.query.allowance ?? 5),
+      jointLengthFt: parseInt(req.query.joint ?? 21, 10),
     });
-
-    const data = await upstream.json();
-
-    if (!upstream.ok) {
-      console.error('Anthropic API error (takeoff):', upstream.status, data.error?.message);
-      return res.status(502).json({ error: 'The takeoff service is temporarily unavailable. Please try again.' });
-    }
-    if (data.stop_reason === 'max_tokens') console.warn('Takeoff hit max_tokens — BOM may be incomplete');
-
-    try {
-      insertSearchLog.run(req.ip || 'unknown', req.userTier, 'BOM Takeoff', null, null, 'takeoff', null, JSON.stringify(data), 0, null, 0);
-    } catch (logErr) {
-      console.warn('Takeoff log failed:', logErr.message);
-    }
-
-    return res.json({ content: data.content, stop_reason: data.stop_reason });
-
-  } catch (err) {
-    console.error('Takeoff proxy error:', err.message);
-    return res.status(500).json({ error: 'The takeoff service is temporarily unavailable. Please try again.' });
   }
+  res.json(out);
 });
 
 // ─── Catch-all → serve frontend ───────────────────────────────────────────────
