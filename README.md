@@ -95,6 +95,9 @@ proxy on port 80/443 for HTTPS.
 - **Model**: set `ANTHROPIC_MODEL` in `.env`
 - **Rate limits**: set `SEARCHES_PER_HOUR` / `TAKEOFFS_PER_HOUR` in `.env`
 - **Usage dashboard**: set `ADMIN_TOKEN` in `.env`, then open `https://yourdomain/admin`
+- **Learning loop**: users rate each result (👍/👎 + correction). Approve corrections in `/admin` → *Review queue*;
+  they become verified knowledge injected into every matching search. Answers confirmed by 2+ visitors are added
+  automatically. Add staff knowledge directly under *Verified knowledge* (per part, per manufacturer, or global).
 - **Result cache**: `CACHE_DAYS` in `.env` (default 14)
 - **Admin logs**: set `ADMIN_TOKEN` in `.env`, then `curl -H "x-admin-token: <token>" https://yourdomain/api/admin/logs`
 - **Product type list**: add/remove options in the `<select id="typeSelect">` dropdown

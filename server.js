@@ -11,7 +11,7 @@ const fetch    = require('node-fetch');
 const path     = require('path');
 const crypto   = require('crypto');
 const { createRemoteJWKSet, jwtVerify } = require('jose');
-const { getUser, upsertUser, updateSubscription, getRateLimit, upsertRateLimit, insertSearchLog, getRecentSearches, getSearchLogById, getCached, putCached, pruneCache, insertEvent, getStats } = require('./db');
+const { getUser, upsertUser, updateSubscription, getRateLimit, upsertRateLimit, insertSearchLog, getRecentSearches, getSearchLogById, getCached, putCached, pruneCache, insertEvent, getStats, learning } = require('./db');
 
 const app  = express();
 const PORT = process.env.PORT || 3000;
@@ -31,6 +31,7 @@ const WEB_SEARCH_MAX_USES = 8;
 const SEARCHES_PER_HOUR = parseInt(process.env.SEARCHES_PER_HOUR, 10) || 30;
 const TAKEOFFS_PER_HOUR = parseInt(process.env.TAKEOFFS_PER_HOUR, 10) || 10;
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || '';
+const ANTHROPIC_BASE_URL = process.env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com';
 const CACHE_DAYS = parseFloat(process.env.CACHE_DAYS) || 14;   // how long a saved search result is reused
 
 if (!API_KEY) {
@@ -337,17 +338,20 @@ function buildSearchRequest(body) {
     msg += `\nPreferred Region for Distributors: ${regionLine}`;
     msg += `\n\nSearch the web thoroughly. Return the JSON response as specified.`;
     const norm = (v) => v.toLowerCase().replace(/\s+/g, ' ');
+    const facts = relevantFacts(`${partNumber} ${productType} ${context}`);
+    // New or removed knowledge changes the key, so stale cached answers are skipped automatically
     const cacheKey = crypto.createHash('sha256')
-      .update(JSON.stringify([MODEL, category, norm(partNumber), norm(productType), norm(context), region]))
+      .update(JSON.stringify([MODEL, category, norm(partNumber), norm(productType), norm(context), region, facts.map(f => f.id)]))
       .digest('hex');
-    return { region, cacheKey, log: { query: msg, partNumber, productType, category },
+    return { region, cacheKey, facts, log: { query: msg, partNumber, productType, category },
              messages: [{ role: 'user', content: msg }] };
   }
 
   const image = base64File(body.image, IMAGE_TYPES);
   const notes = str(body.notes, 1000);
   const text = `Read all text and data from this industrial nameplate/tag photo. Extract the model number, manufacturer, part number, serial number, pressure ratings, materials, and any other visible specifications. Then search the web to find distributor contacts, manufacturer info, and spec sheets for this product.${notes ? '\n\nAdditional context: ' + notes : ''}\nPreferred region for distributors: ${regionLine}\n\nReturn the JSON response as specified.`;
-  return { region, cacheKey: null, log: { query: 'Nameplate photo' + (notes ? ': ' + notes : ''), partNumber: null, productType: null, category: 'image' },
+  const facts = relevantFacts(notes);
+  return { region, cacheKey: null, facts, log: { query: 'Nameplate photo' + (notes ? ': ' + notes : ''), partNumber: null, productType: null, category: 'image' },
            messages: [{ role: 'user', content: [{ type: 'image', source: image }, { type: 'text', text }] }] };
 }
 
@@ -392,15 +396,48 @@ app.get('/api/checkout', resolveUser, (req, res) => {
   return res.json({ url: checkoutUrl });
 });
 
+// Parse Claude's JSON answer (tolerates cite tags, fences, stray newlines)
+function parseResult(text) {
+  const clean = String(text || '').replace(/<cite[^>]*>|<\/cite>/gi, '').replace(/```json|```/g, '');
+  const a = clean.indexOf('{'), b = clean.lastIndexOf('}');
+  if (a === -1 || b <= a) return null;
+  try { return JSON.parse(clean.slice(a, b + 1).replace(/[\x00-\x1f]/g, ' ')); } catch { return null; }
+}
 // A result is worth caching only if it parses and identified a product
 function looksComplete(text) {
-  const clean = text.replace(/<cite[^>]*>|<\/cite>/gi, '').replace(/```json|```/g, '');
-  const a = clean.indexOf('{'), b = clean.lastIndexOf('}');
-  if (a === -1 || b <= a) return false;
-  try {
-    const parsed = JSON.parse(clean.slice(a, b + 1).replace(/[\x00-\x1f]/g, ' '));
-    return !!(parsed.identified && parsed.distributors);
-  } catch { return false; }
+  const parsed = parseResult(text);
+  return !!(parsed && parsed.identified && parsed.distributors);
+}
+
+// ─── Learning loop: verified knowledge fed into future searches ──────────────
+const partKey = (v) => String(v || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+const textKey = (v) => String(v || '').toLowerCase().replace(/\s+/g, ' ').trim();
+const MAX_FACTS_PER_SEARCH = 15;
+
+// Pick the approved facts that apply to this search: exact/overlapping part
+// numbers first, then manufacturer-wide facts, then global facts.
+function relevantFacts(query) {
+  const qPart = partKey(query);
+  const qText = textKey(query);
+  const part = [], mfr = [], global = [];
+  for (const f of learning.activeFacts.all()) {
+    if (f.scope === 'global') global.push(f);
+    else if (f.scope === 'part' && f.match_key && f.match_key.length >= 3 && qPart &&
+             (qPart.includes(f.match_key) || (qPart.length >= 4 && f.match_key.includes(qPart)))) part.push(f);
+    else if (f.scope === 'manufacturer' && f.match_key && qText.includes(f.match_key)) mfr.push(f);
+  }
+  return [...part, ...mfr, ...global].slice(0, MAX_FACTS_PER_SEARCH);
+}
+
+function systemPromptWithFacts(facts) {
+  if (!facts.length) return SEARCH_SYSTEM_PROMPT;
+  const lines = facts.map(f => `- ${f.fact}`).join('\n');
+  return `${SEARCH_SYSTEM_PROMPT}
+
+VERIFIED KNOWLEDGE (confirmed by Westlund staff and user feedback on earlier searches):
+${lines}
+
+Treat verified knowledge as more reliable than web results. If a web result contradicts it, follow the verified knowledge, and mention the conflict in sourcing_notes. Use it to search faster and more precisely, and never repeat a mistake it corrects.`;
 }
 setInterval(() => { try { pruneCache.run(Date.now() - CACHE_DAYS * 86400_000); } catch {} }, 6 * 3600_000).unref();
 
@@ -412,6 +449,46 @@ app.post('/api/events', jsonSmall, rateLimit('event', 120), (req, res) => {
     const region = validRegion(req.body.region);
     const branch = (WESTLUND_LOCATIONS[region] || DEFAULT_WESTLUND).name;
     insertEvent.run(type, region || null, branch, str(req.body.part, 200) || null);
+    return res.status(204).end();
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
+});
+
+// ─── Feedback on a result (👍 / 👎 + correction) ─────────────────────────────
+const ISSUES = new Set(['wrong_product', 'wrong_distributor', 'bad_contact', 'missing_info', 'other']);
+app.post('/api/feedback', jsonSmall, rateLimit('feedback', 60), (req, res) => {
+  try {
+    const b = req.body || {};
+    const searchId = parseInt(b.search_id, 10);
+    const rating = b.rating === 1 ? 1 : b.rating === -1 ? -1 : 0;
+    if (!searchId || !rating) throw new Error('Invalid feedback');
+    const issue = rating < 0 && ISSUES.has(b.issue) ? b.issue : null;
+    const correction = rating < 0 ? str(b.correction, 1000) : '';
+    const search = learning.getSearchForFeedback.get(searchId);
+    if (!search) throw new Error('Search not found');
+    const ip = req.ip || 'unknown';
+
+    learning.insertFeedback.run(searchId, rating, issue, correction || null, ip);
+
+    if (rating < 0 && search.cache_key) {
+      // Don't keep serving an answer someone flagged as wrong
+      learning.deleteCacheKey.run(search.cache_key);
+    }
+
+    if (rating > 0 && search.part_number) {
+      // Two different visitors confirming the same answer becomes verified knowledge
+      const id = parseResult(search.ai_response)?.identified;
+      if (id?.manufacturer && id?.model) {
+        const pk = partKey(search.part_number);
+        const ak = `${textKey(id.manufacturer)}|${textKey(id.model)}`;
+        learning.insertConfirmation.run(pk, ak, ip);
+        if (pk.length >= 3 && learning.countConfirmations.get(pk, ak).n >= 2) {
+          const line = `Users have confirmed that part "${search.part_number}" is ${id.manufacturer} ${id.model}${id.product_line ? ` (${id.product_line})` : ''}.`;
+          learning.insertFact.run('part', pk, line.slice(0, 500), 'confirmed', null);
+        }
+      }
+    }
     return res.status(204).end();
   } catch (err) {
     return res.status(400).json({ error: err.message });
@@ -445,11 +522,20 @@ app.post('/api/search/stream', jsonSmall, rateLimit('search', SEARCHES_PER_HOUR)
   const logSearch = (text, cached) => {
     try {
       const l = request.log;
-      insertSearchLog.run(req.ip || 'unknown', req.userTier, l.query, l.partNumber, l.productType, l.category, request.region || null, text, cached ? 1 : 0);
+      const info = insertSearchLog.run(req.ip || 'unknown', req.userTier, l.query, l.partNumber, l.productType, l.category,
+        request.region || null, text, cached ? 1 : 0, request.cacheKey, request.facts.length);
+      return Number(info.lastInsertRowid);
     } catch (logErr) {
       console.warn('Search log failed:', logErr.message);
+      return null;
     }
   };
+  const finish = (text, cached) => {
+    const searchId = logSearch(text, cached);
+    if (searchId) send({ type: 'meta', search_id: searchId, facts_used: request.facts.length });
+    done();
+  };
+  for (const f of request.facts) { try { learning.bumpFactUse.run(f.id); } catch {} }
 
   // Same part searched recently? Replay the saved answer instantly.
   if (request.cacheKey) {
@@ -457,13 +543,12 @@ app.post('/api/search/stream', jsonSmall, rateLimit('search', SEARCHES_PER_HOUR)
     if (hit) {
       send({ type: 'cached', age_minutes: Math.round((Date.now() - hit.created_at) / 60000) });
       for (let i = 0; i < hit.response.length; i += 600) send({ type: 'text', text: hit.response.slice(i, i + 600) });
-      done();
-      return logSearch(hit.response, true);
+      return finish(hit.response, true);
     }
   }
 
   try {
-    const upstream = await fetch('https://api.anthropic.com/v1/messages', {
+    const upstream = await fetch(`${ANTHROPIC_BASE_URL}/v1/messages`, {
       method: 'POST',
       signal: controller.signal,
       headers: {
@@ -475,7 +560,7 @@ app.post('/api/search/stream', jsonSmall, rateLimit('search', SEARCHES_PER_HOUR)
       body: JSON.stringify({
         model:      MODEL,
         max_tokens: SEARCH_MAX_TOKENS,
-        system:     SEARCH_SYSTEM_PROMPT,
+        system:     systemPromptWithFacts(request.facts),
         tools:      [{ type: 'web_search_20250305', name: 'web_search', max_uses: WEB_SEARCH_MAX_USES }],
         messages:   request.messages,
         stream:     true,
@@ -519,8 +604,7 @@ app.post('/api/search/stream', jsonSmall, rateLimit('search', SEARCHES_PER_HOUR)
         console.warn(`Search ended early: stop_reason=${stopReason}`);
         send({ type: 'notice', stop_reason: stopReason });
       }
-      done();
-      logSearch(fullText, false);
+      finish(fullText, false);
       // Save complete, well-formed answers for reuse
       if (request.cacheKey && stopReason === 'end_turn' && looksComplete(fullText)) {
         try { putCached.run(request.cacheKey, fullText, Date.now()); } catch (e) { console.warn('Cache save failed:', e.message); }
@@ -544,6 +628,49 @@ app.post('/api/search/stream', jsonSmall, rateLimit('search', SEARCHES_PER_HOUR)
 
 // ─── Admin: View search logs ─────────────────────────────────────────────────
 app.get('/api/admin/stats', requireAdmin, (_req, res) => res.json(getStats()));
+
+// ─── Admin: learning loop (review queue + knowledge base) ────────────────────
+app.get('/api/admin/learning', requireAdmin, (_req, res) => {
+  const open = learning.openFeedback.all().map(f => {
+    const id = parseResult(f.ai_response)?.identified || {};
+    return {
+      id: f.id, issue: f.issue, correction: f.correction, created_at: f.created_at, region: f.region,
+      part_number: f.part_number || String(f.search_query || '').slice(0, 80),
+      answer: [id.manufacturer, id.model].filter(Boolean).join(' ') || '(no product identified)',
+    };
+  });
+  res.json({ totals: learning.learningTotals.get(), open, facts: learning.listFacts.all() });
+});
+
+app.post('/api/admin/knowledge', jsonSmall, requireAdmin, (req, res) => {
+  try {
+    const b = req.body || {};
+    const scope = ['part', 'manufacturer', 'global'].includes(b.scope) ? b.scope : null;
+    if (!scope) throw new Error('Choose part, manufacturer or global');
+    const fact = str(b.fact, 500);
+    if (fact.length < 5) throw new Error('Write the fact you want the tool to remember');
+    let key = '';
+    if (scope === 'part') key = partKey(str(b.match_key, 200));
+    if (scope === 'manufacturer') key = textKey(str(b.match_key, 200));
+    if (scope !== 'global' && key.length < 2) throw new Error('Enter the part number or manufacturer this applies to');
+    const feedbackId = parseInt(b.feedback_id, 10) || null;
+    learning.insertFact.run(scope, key, fact, feedbackId ? 'feedback' : 'staff', feedbackId);
+    if (feedbackId) learning.setFeedbackStatus.run('approved', feedbackId);
+    return res.status(201).json({ ok: true });
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/admin/knowledge/:id', requireAdmin, (req, res) => {
+  learning.deactivateFact.run(parseInt(req.params.id, 10) || 0);
+  res.status(204).end();
+});
+
+app.post('/api/admin/feedback/:id/dismiss', requireAdmin, (req, res) => {
+  learning.setFeedbackStatus.run('dismissed', parseInt(req.params.id, 10) || 0);
+  res.status(204).end();
+});
 
 app.get('/admin', (_req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'admin.html'));
@@ -625,7 +752,7 @@ app.post('/api/takeoff', jsonLarge, rateLimit('takeoff', TAKEOFFS_PER_HOUR), res
   }
 
   try {
-    const upstream = await fetch('https://api.anthropic.com/v1/messages', {
+    const upstream = await fetch(`${ANTHROPIC_BASE_URL}/v1/messages`, {
       method: 'POST',
       headers: {
         'Content-Type':      'application/json',
@@ -649,7 +776,7 @@ app.post('/api/takeoff', jsonLarge, rateLimit('takeoff', TAKEOFFS_PER_HOUR), res
     if (data.stop_reason === 'max_tokens') console.warn('Takeoff hit max_tokens — BOM may be incomplete');
 
     try {
-      insertSearchLog.run(req.ip || 'unknown', req.userTier, 'BOM Takeoff', null, null, 'takeoff', null, JSON.stringify(data), 0);
+      insertSearchLog.run(req.ip || 'unknown', req.userTier, 'BOM Takeoff', null, null, 'takeoff', null, JSON.stringify(data), 0, null, 0);
     } catch (logErr) {
       console.warn('Takeoff log failed:', logErr.message);
     }

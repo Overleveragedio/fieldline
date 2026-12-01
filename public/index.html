@@ -1138,6 +1138,32 @@
   }
   .quote-btn:hover { opacity: 0.88; }
 
+  .feedback-bar {
+    margin-top: 18px;
+    padding: 16px 20px;
+    border: 1px solid var(--border-bright);
+    border-radius: 8px;
+    background: var(--bg);
+    font-family: var(--body);
+    font-size: 14px;
+    color: var(--text);
+  }
+  .feedback-bar .fb-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .feedback-bar .fb-q { font-family: var(--mono); font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-dim); margin-right: 6px; }
+  .fb-btn {
+    font-family: var(--mono); font-size: 12px; padding: 7px 14px; border-radius: 6px;
+    border: 1px solid var(--border-bright); background: var(--surface); color: var(--text-bright); cursor: pointer;
+  }
+  .fb-btn:hover { border-color: var(--amber); }
+  .fb-btn.primary { background: var(--amber); border-color: var(--amber); color: #fff; }
+  .fb-form { margin-top: 14px; display: grid; gap: 10px; max-width: 640px; }
+  .fb-form select, .fb-form textarea {
+    font-family: var(--body); font-size: 14px; padding: 9px 11px; border: 1px solid var(--border-bright);
+    border-radius: 6px; background: var(--bg); color: var(--text-bright);
+  }
+  .fb-form textarea { min-height: 70px; resize: vertical; }
+  .fb-thanks { font-family: var(--mono); font-size: 12px; color: var(--steel); }
+
   /* History sidebar */
   .history-bar {
     display: flex;
@@ -2632,6 +2658,65 @@ function trackQuoteClick(region, part) {
   } catch {}
 }
 
+// ─── FEEDBACK (feeds the learning loop) ─────────────────────────────────────
+function sendFeedback(body) {
+  return fetch('/api/feedback', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  }).then(r => { if (!r.ok) throw new Error('Feedback failed'); });
+}
+
+function renderFeedbackBar(container, searchId) {
+  const bar = document.createElement('div');
+  bar.className = 'feedback-bar';
+  bar.innerHTML = `
+    <div class="fb-row">
+      <span class="fb-q">Was this result accurate?</span>
+      <button class="fb-btn" data-r="1">👍 Yes</button>
+      <button class="fb-btn" data-r="-1">👎 No, something's wrong</button>
+    </div>`;
+  const thank = (msg) => { bar.innerHTML = `<div class="fb-thanks">${escHtml(msg)}</div>`; };
+
+  bar.querySelector('[data-r="1"]').addEventListener('click', () => {
+    sendFeedback({ search_id: searchId, rating: 1 })
+      .then(() => thank('✓ Thanks — confirmed answers help future searches get faster and more accurate.'))
+      .catch(() => thank('Could not send feedback right now.'));
+  });
+
+  bar.querySelector('[data-r="-1"]').addEventListener('click', () => {
+    bar.innerHTML = `
+      <div class="fb-row"><span class="fb-q">Help us fix it</span></div>
+      <div class="fb-form">
+        <select id="fbIssue">
+          <option value="wrong_product">Wrong product identified</option>
+          <option value="wrong_distributor">Wrong or outdated distributor</option>
+          <option value="bad_contact">Contact info is incorrect</option>
+          <option value="missing_info">Missing important information</option>
+          <option value="other">Something else</option>
+        </select>
+        <textarea id="fbCorrection" maxlength="1000" placeholder="What's correct? e.g. 'This is a Victaulic Series 726S, not a 726' or 'ABC Supply closed their Calgary branch'"></textarea>
+        <div class="fb-row">
+          <button class="fb-btn primary" id="fbSubmit">Send correction</button>
+          <button class="fb-btn" id="fbCancel">Cancel</button>
+        </div>
+      </div>`;
+    bar.querySelector('#fbCancel').addEventListener('click', () => { bar.remove(); renderFeedbackBar(container, searchId); });
+    bar.querySelector('#fbSubmit').addEventListener('click', () => {
+      sendFeedback({
+        search_id: searchId,
+        rating: -1,
+        issue: bar.querySelector('#fbIssue').value,
+        correction: bar.querySelector('#fbCorrection').value.trim(),
+      })
+        .then(() => thank('✓ Thanks — your correction goes to our team for review and will improve future searches.'))
+        .catch(() => thank('Could not send feedback right now.'));
+    });
+  });
+
+  container.appendChild(bar);
+}
+
 // ─── STREAMING API CALL ─────────────────────────────────────────────────────
 async function callAPI(payload, selectedRegion) {
   const container = document.getElementById('results');
@@ -2673,6 +2758,7 @@ async function callAPI(payload, selectedRegion) {
     let sseBuffer = '';
     const renderedSections = new Set();
     let stopNotice = null;
+    let searchMeta = null;
 
     while (true) {
       const { done, value } = await reader.read();
@@ -2698,6 +2784,8 @@ async function callAPI(payload, selectedRegion) {
             showResultNote(container, `⚡ Instant result — saved from a search ${fmtAge(evt.age_minutes)}`, 'info');
           } else if (evt.type === 'notice') {
             stopNotice = evt.stop_reason;
+          } else if (evt.type === 'meta') {
+            searchMeta = evt;
           }
         } catch (e) {
           if (e.message && !e.message.includes('JSON')) throw e;
@@ -2710,6 +2798,12 @@ async function callAPI(payload, selectedRegion) {
 
     // Final render with complete text
     finalizeRender(accumulated, container, renderedSections, selectedRegion);
+    if (searchMeta && searchMeta.facts_used > 0) {
+      showResultNote(container, `🧠 This search used ${searchMeta.facts_used} verified fact${searchMeta.facts_used === 1 ? '' : 's'} learned from earlier feedback`, 'info');
+    }
+    if (searchMeta && searchMeta.search_id && accumulated.trim()) {
+      renderFeedbackBar(container, searchMeta.search_id);
+    }
     if (stopNotice) {
       showResultNote(container, 'Some results may be incomplete — this search ran long. Try again, or add more detail (manufacturer, size, rating) to narrow it down.', 'warn');
     }

@@ -64,10 +64,53 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_search_logs_created ON search_logs(created_at);
   CREATE INDEX IF NOT EXISTS idx_events_created ON events(created_at);
 `);
-// Older databases: add the cached flag to search_logs if missing
-if (!db.prepare("PRAGMA table_info(search_logs)").all().some(c => c.name === 'cached')) {
-  db.exec('ALTER TABLE search_logs ADD COLUMN cached INTEGER DEFAULT 0');
+// Older databases: add newer columns to search_logs if missing
+function addColumn(table, col, def) {
+  if (!db.prepare(`PRAGMA table_info(${table})`).all().some(c => c.name === col)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+  }
 }
+addColumn('search_logs', 'cached', 'INTEGER DEFAULT 0');
+addColumn('search_logs', 'cache_key', 'TEXT');
+addColumn('search_logs', 'facts_used', 'INTEGER DEFAULT 0');
+
+// ─── Learning loop: feedback, confirmations, verified knowledge ─────────────
+db.exec(`
+  CREATE TABLE IF NOT EXISTS feedback (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    search_log_id INTEGER NOT NULL,
+    rating        INTEGER NOT NULL,          -- 1 = accurate, -1 = not accurate
+    issue         TEXT,                      -- wrong_product | wrong_distributor | bad_contact | missing_info | other
+    correction    TEXT,                      -- what the user says is correct
+    ip_address    TEXT,
+    status        TEXT DEFAULT 'open',       -- open | approved | dismissed
+    created_at    DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (search_log_id, ip_address)
+  );
+
+  -- One row per (part, answer, visitor) thumbs-up; 2+ visitors agreeing becomes a fact
+  CREATE TABLE IF NOT EXISTS confirmations (
+    part_key     TEXT NOT NULL,
+    answer_key   TEXT NOT NULL,
+    ip_address   TEXT NOT NULL,
+    created_at   DATETIME DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (part_key, answer_key, ip_address)
+  );
+
+  -- Verified knowledge injected into future searches
+  CREATE TABLE IF NOT EXISTS knowledge (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope       TEXT NOT NULL,               -- part | manufacturer | global
+    match_key   TEXT,                        -- normalized part number or manufacturer name (null for global)
+    fact        TEXT NOT NULL,
+    source      TEXT NOT NULL,               -- staff | feedback | confirmed
+    feedback_id INTEGER,
+    active      INTEGER DEFAULT 1,
+    times_used  INTEGER DEFAULT 0,
+    created_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (scope, match_key, fact)
+  );
+`);
 
 // ─── Prepared Statements ─────────────────────────────────────────────────────
 
@@ -103,8 +146,8 @@ const upsertRateLimit = db.prepare(`
 `);
 
 const insertSearchLog = db.prepare(`
-  INSERT INTO search_logs (ip_address, user_tier, search_query, part_number, product_type, category, region, ai_response, cached)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  INSERT INTO search_logs (ip_address, user_tier, search_query, part_number, product_type, category, region, ai_response, cached, cache_key, facts_used)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `);
 
 const getRecentSearches = db.prepare(`
@@ -126,6 +169,35 @@ const putCached = db.prepare(`
 `);
 const pruneCache = db.prepare('DELETE FROM search_cache WHERE created_at < ?');
 const insertEvent = db.prepare('INSERT INTO events (event_type, region, branch, part_number) VALUES (?, ?, ?, ?)');
+
+// ─── Learning loop statements ─────────────────────────────────────────────────
+const learning = {
+  getSearchForFeedback: db.prepare('SELECT id, part_number, search_query, ai_response, cache_key, ip_address FROM search_logs WHERE id = ?'),
+  insertFeedback: db.prepare(`
+    INSERT INTO feedback (search_log_id, rating, issue, correction, ip_address) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(search_log_id, ip_address) DO UPDATE SET rating = excluded.rating, issue = excluded.issue,
+      correction = excluded.correction, status = 'open', created_at = CURRENT_TIMESTAMP`),
+  deleteCacheKey: db.prepare('DELETE FROM search_cache WHERE cache_key = ?'),
+  insertConfirmation: db.prepare('INSERT OR IGNORE INTO confirmations (part_key, answer_key, ip_address) VALUES (?, ?, ?)'),
+  countConfirmations: db.prepare('SELECT COUNT(*) AS n FROM confirmations WHERE part_key = ? AND answer_key = ?'),
+  activeFacts: db.prepare('SELECT id, scope, match_key, fact, source FROM knowledge WHERE active = 1'),
+  insertFact: db.prepare(`INSERT INTO knowledge (scope, match_key, fact, source, feedback_id) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(scope, match_key, fact) DO UPDATE SET active = 1`),
+  deactivateFact: db.prepare('UPDATE knowledge SET active = 0 WHERE id = ?'),
+  bumpFactUse: db.prepare('UPDATE knowledge SET times_used = times_used + 1 WHERE id = ?'),
+  setFeedbackStatus: db.prepare('UPDATE feedback SET status = ? WHERE id = ?'),
+  openFeedback: db.prepare(`
+    SELECT f.id, f.rating, f.issue, f.correction, f.created_at, s.part_number, s.search_query, s.region, s.ai_response
+    FROM feedback f JOIN search_logs s ON s.id = f.search_log_id
+    WHERE f.status = 'open' AND f.rating < 0 ORDER BY f.id DESC LIMIT 50`),
+  listFacts: db.prepare('SELECT id, scope, match_key, fact, source, times_used, created_at FROM knowledge WHERE active = 1 ORDER BY id DESC LIMIT 200'),
+  learningTotals: db.prepare(`SELECT
+      (SELECT COUNT(*) FROM feedback WHERE rating > 0) AS up,
+      (SELECT COUNT(*) FROM feedback WHERE rating < 0) AS down,
+      (SELECT COUNT(*) FROM feedback WHERE rating < 0 AND status = 'open') AS pending,
+      (SELECT COUNT(*) FROM knowledge WHERE active = 1) AS facts,
+      (SELECT COUNT(*) FROM search_logs WHERE facts_used > 0) AS searches_with_facts`),
+};
 
 // ─── Usage stats for the admin dashboard (no IP addresses exposed) ──────────
 const q = (sql) => db.prepare(sql);
@@ -182,4 +254,5 @@ module.exports = {
   pruneCache,
   insertEvent,
   getStats,
+  learning,
 };

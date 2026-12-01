@@ -65,6 +65,24 @@
   td.mono { font-family: var(--mono); font-size: 12px; white-space: nowrap; }
   .pill { font-family: var(--mono); font-size: 10px; padding: 2px 7px; border-radius: 4px; background: var(--blue-soft); color: var(--blue); }
   .hidden { display: none !important; }
+
+  /* learning loop */
+  .section-title { font-family: var(--display); font-size: 22px; font-weight: 700; color: var(--text-bright); margin: 26px 0 4px; }
+  .section-sub { font-size: 13px; color: var(--text-dim); margin-bottom: 14px; }
+  .rq { border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; margin-bottom: 10px; }
+  .rq-head { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: 13px; }
+  .rq-part { font-family: var(--mono); font-weight: 500; color: var(--text-bright); }
+  .rq-meta { font-family: var(--mono); font-size: 11px; color: var(--text-dim); }
+  .rq-said { font-size: 13px; margin-top: 6px; }
+  .rq-fix { font-size: 13px; margin-top: 6px; padding: 8px 10px; background: var(--blue-soft); border-radius: 6px; color: var(--text-bright); }
+  .tag { font-family: var(--mono); font-size: 10px; padding: 2px 7px; border-radius: 4px; background: #fdecea; color: #a5352b; letter-spacing: 0.05em; }
+  .tag.src { background: var(--blue-soft); color: var(--blue); }
+  .kf { display: grid; grid-template-columns: 150px 220px 1fr auto; gap: 8px; margin-top: 10px; align-items: start; }
+  @media (max-width: 860px) { .kf { grid-template-columns: 1fr; } }
+  .kf select, .kf input, .kf textarea { font-family: var(--body); font-size: 13px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text-bright); width: 100%; }
+  .kf textarea { min-height: 38px; resize: vertical; }
+  .msg { font-family: var(--mono); font-size: 12px; margin-top: 8px; min-height: 14px; color: var(--text-dim); }
+  .linkbtn { background: none; border: none; color: #a5352b; font-family: var(--mono); font-size: 11px; cursor: pointer; }
 </style>
 </head>
 <body>
@@ -105,6 +123,33 @@
   <div class="grid2">
     <div class="card"><h3>Most-searched part numbers</h3><div class="hint">Demand signal — what customers look for most</div><div id="topParts"></div></div>
     <div class="card"><h3>Search type</h3><div class="hint">Category chosen, plus nameplate photos and drawing takeoffs</div><div id="byCategory"></div></div>
+  </div>
+
+  <div class="section-title">Learning loop</div>
+  <div class="section-sub">Users rate results. Corrections you approve here become verified knowledge that is fed into every matching search. Answers confirmed by two or more visitors are added automatically.</div>
+  <div class="tiles" id="learnTiles"></div>
+
+  <div class="card">
+    <h3>Review queue</h3>
+    <div class="hint">Results users flagged as wrong. Edit the fact, then approve it to teach the tool — or dismiss.</div>
+    <div id="queue"></div>
+  </div>
+
+  <div class="card">
+    <h3>Verified knowledge</h3>
+    <div class="hint">What the tool has learned. Part facts apply when the part number matches; manufacturer facts when the name appears in the search; global facts apply to every search.</div>
+    <div class="kf">
+      <select id="kScope">
+        <option value="part">Part number</option>
+        <option value="manufacturer">Manufacturer</option>
+        <option value="global">All searches</option>
+      </select>
+      <input id="kKey" placeholder="e.g. 726S or Victaulic" />
+      <textarea id="kFact" maxlength="500" placeholder="e.g. Westlund stocks Victaulic grooved products at every branch"></textarea>
+      <button class="btn primary" onclick="addFact()">Add</button>
+    </div>
+    <div class="msg" id="kMsg"></div>
+    <div id="facts" style="margin-top:12px"></div>
   </div>
 
   <div class="card">
@@ -150,6 +195,7 @@ async function load() {
     if (r.status === 404) { logout(); errEl.textContent = 'Admin dashboard is not enabled on the server.'; return; }
     if (!r.ok) throw new Error('HTTP ' + r.status);
     render(await r.json());
+    await loadLearning();
     document.getElementById('loginView').classList.add('hidden');
     document.getElementById('dash').classList.remove('hidden');
     document.getElementById('hdrActions').classList.remove('hidden');
@@ -215,6 +261,94 @@ function barList(id, rows, emptyMsg) {
     <div class="lab" title="${esc(r.label)}">${esc(r.label)}</div>
     <div class="track" data-tip="${esc(r.label)} · ${fmt(r.n)}"><div class="fill" style="width:${100 * n(r.n) / max}%"></div></div>
     <div class="num">${fmt(r.n)}</div>`).join('')}</div>`;
+}
+
+// ─── Learning loop ──────────────────────────────────────────────────────────
+const ISSUE = { wrong_product: 'WRONG PRODUCT', wrong_distributor: 'WRONG DISTRIBUTOR', bad_contact: 'BAD CONTACT', missing_info: 'MISSING INFO', other: 'OTHER' };
+const SRC = { staff: 'Staff', feedback: 'User correction', confirmed: 'Auto-confirmed' };
+const SCOPE = { part: 'Part', manufacturer: 'Manufacturer', global: 'All searches' };
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, { ...opts, headers: { 'x-admin-token': token, 'Content-Type': 'application/json', ...(opts.headers || {}) } });
+  if (!r.ok && r.status !== 204) {
+    const e = await r.json().catch(() => ({}));
+    throw new Error(e.error || 'HTTP ' + r.status);
+  }
+  return r.status === 204 ? null : r.json();
+}
+
+async function loadLearning() {
+  const L = await api('/api/admin/learning');
+  const t = L.totals || {};
+  const rated = n(t.up) + n(t.down);
+  document.getElementById('learnTiles').innerHTML = [
+    ['Rated accurate', rated ? Math.round(100 * n(t.up) / rated) + '%' : '—', `${fmt(t.up)} 👍 · ${fmt(t.down)} 👎`],
+    ['Awaiting review', fmt(t.pending), 'Flagged results to check'],
+    ['Verified facts', fmt(t.facts), 'Active knowledge'],
+    ['Searches using knowledge', fmt(t.searches_with_facts), 'Answers informed by learned facts'],
+  ].map(([k, v, d]) => `<div class="tile"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div><div class="d">${esc(d)}</div></div>`).join('');
+
+  const q = L.open || [];
+  document.getElementById('queue').innerHTML = q.length ? q.map(f => `
+    <div class="rq" id="rq${f.id}">
+      <div class="rq-head">
+        <span><span class="rq-part">${esc(f.part_number)}</span> &nbsp;<span class="tag">${esc(ISSUE[f.issue] || 'FLAGGED')}</span></span>
+        <span class="rq-meta">${esc(String(f.created_at).slice(0, 16))} UTC · ${esc(f.region || '—')}</span>
+      </div>
+      <div class="rq-said">Tool answered: <b>${esc(f.answer)}</b></div>
+      ${f.correction ? `<div class="rq-fix">User says: ${esc(f.correction)}</div>` : '<div class="rq-said" style="color:var(--text-dim)">No correction text given.</div>'}
+      <div class="kf">
+        <select data-k="scope"><option value="part">Part number</option><option value="manufacturer">Manufacturer</option><option value="global">All searches</option></select>
+        <input data-k="key" value="${esc(f.part_number)}" />
+        <textarea data-k="fact" maxlength="500">${esc(f.correction ? `For "${f.part_number}": ${f.correction}` : '')}</textarea>
+        <div style="display:flex;gap:6px">
+          <button class="btn primary" onclick="approve(${f.id})">Approve</button>
+          <button class="btn" onclick="dismiss(${f.id})">Dismiss</button>
+        </div>
+      </div>
+      <div class="msg" data-k="msg"></div>
+    </div>`).join('') : '<div class="empty">Nothing to review — no flagged results.</div>';
+
+  const facts = L.facts || [];
+  document.getElementById('facts').innerHTML = facts.length ? `<table>
+    <thead><tr><th>Applies to</th><th>Fact</th><th>Source</th><th>Used</th><th></th></tr></thead>
+    <tbody>${facts.map(f => `<tr>
+      <td class="mono">${esc(SCOPE[f.scope])}${f.match_key ? ': ' + esc(f.match_key) : ''}</td>
+      <td>${esc(f.fact)}</td>
+      <td><span class="tag src">${esc(SRC[f.source] || f.source)}</span></td>
+      <td class="mono">${fmt(f.times_used)}×</td>
+      <td><button class="linkbtn" onclick="removeFact(${f.id})">Remove</button></td>
+    </tr>`).join('')}</tbody></table>` : '<div class="empty">No verified knowledge yet. Approve a correction or add a fact above.</div>';
+}
+
+async function approve(id) {
+  const box = document.getElementById('rq' + id);
+  const get = (k) => box.querySelector(`[data-k="${k}"]`);
+  try {
+    await api('/api/admin/knowledge', { method: 'POST', body: JSON.stringify({
+      scope: get('scope').value, match_key: get('key').value, fact: get('fact').value, feedback_id: id }) });
+    await loadLearning();
+  } catch (e) { get('msg').textContent = e.message; }
+}
+async function dismiss(id) {
+  await api(`/api/admin/feedback/${id}/dismiss`, { method: 'POST' });
+  await loadLearning();
+}
+async function addFact() {
+  const msg = document.getElementById('kMsg');
+  try {
+    await api('/api/admin/knowledge', { method: 'POST', body: JSON.stringify({
+      scope: document.getElementById('kScope').value,
+      match_key: document.getElementById('kKey').value,
+      fact: document.getElementById('kFact').value }) });
+    document.getElementById('kKey').value = ''; document.getElementById('kFact').value = '';
+    msg.textContent = '✓ Added — matching searches will use it from now on.';
+    await loadLearning();
+  } catch (e) { msg.textContent = e.message; }
+}
+async function removeFact(id) {
+  await api(`/api/admin/knowledge/${id}`, { method: 'DELETE' });
+  await loadLearning();
 }
 
 // hover tooltip for any element with data-tip
