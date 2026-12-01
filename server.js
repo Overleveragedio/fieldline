@@ -329,7 +329,7 @@ function buildSearchRequest(body) {
   if (mode === 'text') {
     const partNumber = str(body.partNumber, 200).replace(/\s+/g, ' ');
     if (!partNumber) throw new Error('Part/model number is required');
-    const category = body.category === 'valves' ? 'Valves' : 'Pipe & Fittings';
+    const category = body.category === 'valves' ? 'Valves' : body.category === 'pipe' ? 'Pipe & Fittings' : 'Not specified';
     const productType = str(body.productType, 100);
     const context = str(body.context, 1000);
     let msg = `Find sourcing information for this industrial component:\n\nCategory: ${category}\nPart/Model Number: ${partNumber}`;

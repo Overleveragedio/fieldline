@@ -1712,6 +1712,65 @@
       font-size: 11px;
     }
   }
+
+  /* ═══ Search-first layout (2026-12 redesign) ═══ */
+  main.app { max-width: 880px; padding-top: 0; }
+  .sx-hero { padding: 56px 0 8px; text-align: center; }
+  .sx-eyebrow { font-family: var(--mono); font-size: 11px; letter-spacing: 0.2em; text-transform: uppercase; color: var(--amber); margin-bottom: 14px; }
+  .sx-title { font-family: var(--display); font-weight: 700; font-size: clamp(34px, 5vw, 52px); line-height: 1.05; color: var(--text-bright); letter-spacing: -0.01em; }
+  .sx-title span { color: var(--amber); }
+  .sx-desc { font-family: var(--body); font-size: 16px; color: var(--text-dim); margin: 12px auto 28px; max-width: 520px; line-height: 1.5; }
+
+  .sx-card { background: var(--bg); border: 1px solid var(--border-bright); border-radius: 12px; padding: 14px; box-shadow: 0 6px 24px rgba(20,40,80,0.07); text-align: left; }
+  .sx-bar { display: flex; gap: 10px; }
+  .sx-input { flex: 1; min-width: 0; font-family: var(--body); font-size: 17px; color: var(--text-bright); padding: 14px 16px; border: 1px solid var(--border-bright); border-radius: 8px; background: var(--bg); outline: none; transition: border-color .15s, box-shadow .15s; }
+  .sx-input::placeholder { color: #a3adba; }
+  .sx-input:focus { border-color: var(--amber); box-shadow: 0 0 0 3px var(--amber-glow); }
+  .sx-input-sm { font-size: 15px; padding: 11px 14px; width: 100%; }
+  .sx-go { font-family: var(--display); font-weight: 700; font-size: 16px; letter-spacing: 0.06em; text-transform: uppercase; color: #fff; background: var(--amber); border: none; border-radius: 8px; padding: 0 26px; cursor: pointer; white-space: nowrap; transition: background .15s, transform .15s; }
+  .sx-go:hover { background: #2470cc; }
+  .sx-go:disabled { opacity: .55; cursor: wait; }
+
+  .sx-refine { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 18px; padding: 12px 4px 2px; }
+  .sx-field { display: inline-flex; align-items: center; gap: 8px; font-family: var(--body); font-size: 13px; color: var(--text-dim); }
+  .sx-select { font-family: var(--body); font-size: 14px; color: var(--text-bright); border: 1px solid var(--border); border-radius: 6px; background: var(--surface); padding: 6px 8px; max-width: 220px; cursor: pointer; }
+  .sx-link { font-family: var(--body); font-size: 14px; color: var(--amber); background: none; border: none; padding: 4px 0; cursor: pointer; }
+  .sx-link:hover { text-decoration: underline; }
+  .sx-photo { margin-left: auto; }
+  .sx-details { padding: 10px 0 2px; }
+  .sx-modehead { display: flex; justify-content: space-between; align-items: center; padding: 2px 4px 12px; font-family: var(--display); font-weight: 600; font-size: 17px; color: var(--text-bright); }
+  .sx-drop { padding: 28px 20px; }
+  .sx-history { justify-content: center; margin: 16px 0 0; }
+
+  .loading-panel, .error-panel, .results { margin-top: 28px; }
+
+  .sx-about { margin-top: 72px; padding-top: 32px; border-top: 1px solid var(--border); }
+  .sx-steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
+  .sx-step { display: flex; gap: 12px; align-items: flex-start; }
+  .sx-step b { flex: none; width: 26px; height: 26px; border-radius: 50%; background: var(--amber-glow); color: var(--amber); font-family: var(--mono); font-size: 12px; display: grid; place-items: center; }
+  .sx-step strong { display: block; font-family: var(--body); font-weight: 500; font-size: 14px; color: var(--text-bright); }
+  .sx-step span { font-family: var(--body); font-size: 13px; color: var(--text-dim); line-height: 1.45; }
+  .sx-takeoff { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-top: 28px; padding: 18px 20px; border: 1px solid var(--border-bright); border-radius: 10px; background: var(--surface); text-decoration: none; transition: border-color .15s; }
+  .sx-takeoff:hover { border-color: var(--amber); }
+  .sx-takeoff strong { display: block; font-family: var(--body); font-weight: 500; font-size: 15px; color: var(--text-bright); }
+  .sx-takeoff span { font-family: var(--body); font-size: 13px; color: var(--text-dim); }
+  .sx-takeoff em { font-style: normal; font-family: var(--mono); font-size: 12px; color: var(--amber); white-space: nowrap; }
+  .sx-industries { margin-top: 22px; text-align: center; font-family: var(--body); font-size: 13px; color: var(--text-dim); }
+
+  @media (max-width: 640px) {
+    .sx-hero { padding-top: 32px; }
+    .sx-title span { display: block; }
+    .sx-desc { font-size: 15px; margin-bottom: 20px; }
+    .sx-card { padding: 12px; }
+    .sx-bar { flex-direction: column; }
+    .sx-go { padding: 14px; font-size: 16px; }
+    .sx-refine { gap: 10px 14px; }
+    .sx-field { width: 100%; justify-content: space-between; }
+    .sx-select { flex: 1; max-width: none; }
+    .sx-photo { margin-left: 0; }
+    .sx-steps { grid-template-columns: 1fr; gap: 14px; }
+    .sx-takeoff { flex-direction: column; align-items: flex-start; }
+  }
 </style>
 </head>
 <body>
@@ -1734,20 +1793,6 @@
   <button class="mobile-menu-btn" onclick="document.querySelector('.header-nav').classList.toggle('open'); this.textContent = this.textContent === '☰' ? '✕' : '☰'">☰</button>
 </header>
 
-<!-- Ad ticker -->
-<div class="ad-ticker">
-  <div class="ad-ticker-track">
-    <span class="ad-ticker-item">Grooving systems are taking over — reach out to your nearest Westlund for more information on Victaulic.</span>
-    <span class="ad-ticker-sep">★</span>
-    <span class="ad-ticker-item">Grooving systems are taking over — reach out to your nearest Westlund for more information on Victaulic.</span>
-    <span class="ad-ticker-sep">★</span>
-    <span class="ad-ticker-item">Grooving systems are taking over — reach out to your nearest Westlund for more information on Victaulic.</span>
-    <span class="ad-ticker-sep">★</span>
-    <span class="ad-ticker-item">Grooving systems are taking over — reach out to your nearest Westlund for more information on Victaulic.</span>
-    <span class="ad-ticker-sep">★</span>
-  </div>
-</div>
-
 <!-- Trial banner (hidden until Privy/LemonSqueezy integration) -->
 <div class="trial-banner" id="trialBanner" style="display:none !important">
   <span>TRIAL MODE — <span class="searches-count" id="searchesCount">5 of 5</span> searches remaining today</span>
@@ -1756,125 +1801,24 @@
   <button class="btn-upgrade" onclick="handleUpgrade()">UPGRADE</button>
 </div>
 
-<!-- ─── LANDING PAGE ─── -->
-<section class="landing-hero" id="hero">
-  <h1>Industrial Sourcing & Takeoffs.<br><span>Simplified.</span></h1>
-  <p class="hero-subtitle">AI-powered part search and automated BOM takeoffs for pipe, valves, fittings, and flanges. Enter a part number and get distributor contacts, specs, and sourcing intel in seconds.</p>
-  <div class="hero-ctas">
-    <a href="#search-panel" class="btn-cta">Start Searching</a>
-    <a href="#how-it-works" class="btn-cta-secondary">Learn how it works</a>
-  </div>
-</section>
+<main class="app">
+  <!-- ─── SEARCH (the product) ─── -->
+  <section class="sx-hero" id="search-panel">
+    <div class="sx-eyebrow">Pipe · Valves · Fittings · Flanges</div>
+    <h1 class="sx-title">Find any part. <span>Source it fast.</span></h1>
+    <p class="sx-desc">Enter a part or model number. We find the distributors, manufacturer contacts and spec sheets.</p>
 
-<section class="landing-section" id="how-it-works">
-  <h2 class="section-heading">How It <span>Works</span></h2>
-  <div class="how-it-works">
-    <div class="step-card">
-      <div class="step-number">01</div>
-      <span class="step-icon-lg">⌨</span>
-      <div class="step-title">Enter a Part Number</div>
-      <div class="step-desc">Type a model number, part number, or upload a nameplate photo. Add context like size, material, or pressure rating.</div>
-    </div>
-    <div class="step-card">
-      <div class="step-number">02</div>
-      <span class="step-icon-lg">⚡</span>
-      <div class="step-title">AI Searches the Web</div>
-      <div class="step-desc">Our AI searches manufacturer databases, distributor catalogs, and spec sheets across the web in real time.</div>
-    </div>
-    <div class="step-card">
-      <div class="step-number">03</div>
-      <span class="step-icon-lg">☎</span>
-      <div class="step-title">Get Distributor Contacts</div>
-      <div class="step-desc">Receive verified distributor contacts, manufacturer info, specifications, and sourcing advice — all in one view.</div>
-    </div>
-  </div>
-</section>
-
-<section class="landing-section" id="features">
-  <h2 class="section-heading">What You Can <span>Do</span></h2>
-  <div class="feature-cards">
-    <div class="feature-card">
-      <div class="feature-badge primary">LIVE NOW</div>
-      <div class="feature-title">Part Search</div>
-      <div class="feature-desc">Enter a model number or upload a nameplate photo — get distributor contacts, manufacturer info, and spec sheets in seconds. Results stream in progressively as the AI finds them.</div>
-      <a href="#search-panel" class="feature-link">Try It Now ↓</a>
-    </div>
-    <div class="feature-card">
-      <div class="feature-badge secondary">LIVE NOW</div>
-      <div class="feature-title">Automated Take Offs</div>
-      <div class="feature-desc">Upload P&IDs, isometrics, or spool sheets — the AI extracts every tagged component into a complete bill of materials. Export to Excel with one click.</div>
-      <a href="/takeoff" class="feature-link">Go to Take Offs →</a>
-    </div>
-  </div>
-</section>
-
-<section class="landing-section" id="industries">
-  <h2 class="section-heading">Built For <span>Your Industry</span></h2>
-  <div class="industries">
-    <div class="industry-pill">Mining & Resources</div>
-    <div class="industry-pill">Oil & Gas Pipelines</div>
-    <div class="industry-pill">Refrigeration & HVAC</div>
-    <div class="industry-pill">Commercial Construction</div>
-    <div class="industry-pill">Water & Wastewater</div>
-    <div class="industry-pill">Power Generation</div>
-  </div>
-</section>
-
-<hr class="landing-divider">
-
-<main>
-  <div class="hero" id="search-panel">
-    <div class="hero-eyebrow">// Pipe · Valves · Fittings · Flanges</div>
-    <h1 class="hero-title">Find Any Part.<br><span>Source It Fast.</span></h1>
-    <p class="hero-desc">Enter a model number or upload a nameplate photo — the AI searches the web and surfaces distributors, manufacturer contacts, and spec sheets.</p>
-  </div>
-
-  <!-- History chips (populated by JS) -->
-  <div class="history-bar" id="historyBar"></div>
-
-  <!-- Input panel -->
-  <div class="input-panel">
-    <div class="mode-tabs">
-      <button class="mode-tab active" id="tabText" onclick="switchMode('text')">
-        <span>⌨</span> Model / Part Number
-      </button>
-      <button class="mode-tab" id="tabImage" onclick="switchMode('image')">
-        <span>📷</span> Nameplate Photo
-      </button>
-    </div>
-
-    <div class="category-tabs">
-      <button class="category-tab active" id="catValves" onclick="switchCategory('valves')">
-        Valves
-      </button>
-      <button class="category-tab" id="catPipe" onclick="switchCategory('pipe')">
-        Pipe &amp; Fittings
-      </button>
-    </div>
-
-    <div class="input-body">
-      <!-- Text mode -->
-      <div id="modeText" class="text-input-wrap">
-        <div class="input-row">
-          <div class="field-group" style="flex:2">
-            <label class="field-label">Model / Part Number</label>
-            <input class="field-input" id="partInput" type="text" placeholder="e.g. VRCF-2-150-CS-RF, 150SRW, 8835A..." autocomplete="off" />
-          </div>
-          <div class="field-group" style="flex:1">
-            <label class="field-label">Product Type</label>
-            <select class="field-select" id="typeSelect">
-              <!-- Populated by switchCategory() -->
-            </select>
-          </div>
-        </div>
-        <div class="input-row">
-          <div class="field-group" style="flex:2">
-            <label class="field-label">Additional Context <span style="opacity:0.4">(optional)</span></label>
-            <input class="field-input" id="contextInput" type="text" placeholder="e.g. 2-inch, 150# ANSI, carbon steel, found on ammonia line..." />
-          </div>
-          <div class="field-group" style="flex:1">
-            <label class="field-label">Your Region</label>
-            <select class="field-select" id="regionSelect">
+    <div class="sx-card">
+      <!-- Part number mode -->
+      <div id="modeText">
+        <form class="sx-bar" onsubmit="event.preventDefault(); runSearch();">
+          <input class="sx-input" id="partInput" type="text" autocomplete="off" spellcheck="false"
+                 placeholder="Part or model number — e.g. Victaulic 726S, 150SRW, 8835A" aria-label="Part or model number" />
+          <button class="sx-go" id="searchBtn" type="submit">Source it <span aria-hidden="true">→</span></button>
+        </form>
+        <div class="sx-refine">
+          <label class="sx-field"><span>Region</span>
+            <select id="regionSelect" class="sx-select" onchange="setRegion(this.value)">
               <optgroup label="British Columbia">
                 <option>BC — Vancouver</option>
                 <option>BC — Maple Ridge</option>
@@ -1920,16 +1864,27 @@
                 <option>YT — Whitehorse</option>
                 <option>NU — Iqaluit</option>
               </optgroup>
+            
             </select>
-          </div>
-          <button class="btn-search" id="searchBtn" onclick="runSearch()">
-            ⌕ &nbsp;SOURCE IT
-          </button>
+          </label>
+          <label class="sx-field"><span>Type</span>
+            <select id="typeSelect" class="sx-select"></select>
+          </label>
+          <button type="button" class="sx-link" id="detailsToggle" onclick="toggleDetails()">+ Add details</button>
+          <button type="button" class="sx-link sx-photo" onclick="switchMode('image')">📷 Search by nameplate photo</button>
+        </div>
+        <div class="sx-details" id="detailsRow" hidden>
+          <input class="sx-input sx-input-sm" id="contextInput" type="text"
+                 placeholder="Size, rating, material, service — e.g. 2-inch, 150# ANSI, carbon steel, ammonia line" aria-label="Additional details" />
         </div>
       </div>
 
-      <!-- Image mode -->
+      <!-- Nameplate photo mode -->
       <div id="modeImage" style="display:none">
+        <div class="sx-modehead">
+          <span>Search by nameplate photo</span>
+          <button type="button" class="sx-link" onclick="switchMode('text')">← Back to part number</button>
+        </div>
         <div class="image-preview-wrap" id="imagePreview">
           <img id="previewImg" src="" alt="Preview" />
           <div class="image-preview-info">
@@ -1938,20 +1893,19 @@
           </div>
           <button class="btn-clear" onclick="clearImage()">✕ CLEAR</button>
         </div>
-        <div class="image-drop-zone" id="dropZone">
+        <div class="image-drop-zone sx-drop" id="dropZone">
           <input type="file" id="fileInput" accept="image/*" onchange="handleFile(event)" />
           <div class="drop-icon">📷</div>
-          <div class="drop-title">Drop Nameplate Photo Here</div>
-          <div class="drop-sub">or click to browse — JPG, PNG, HEIC accepted</div>
+          <div class="drop-title">Drop a nameplate photo here</div>
+          <div class="drop-sub">or click to browse — JPG, PNG, HEIC</div>
         </div>
-        <div class="input-row" style="margin-top:12px">
-          <div class="field-group">
-            <label class="field-label">Additional Notes <span style="opacity:0.4">(optional)</span></label>
-            <input class="field-input" id="imageNotes" type="text" placeholder="e.g. found on suction line, refrigeration system, 3-inch..." />
-          </div>
-          <div class="field-group" style="max-width:180px">
-            <label class="field-label">Your Region</label>
-            <select class="field-select" id="imageRegion">
+        <div class="sx-bar" style="margin-top:12px">
+          <input class="sx-input" id="imageNotes" type="text" placeholder="Notes (optional) — e.g. suction line, refrigeration, 3-inch" aria-label="Notes" />
+          <button class="sx-go" id="imageSearchBtn" type="button" onclick="runImageSearch()">Source it <span aria-hidden="true">→</span></button>
+        </div>
+        <div class="sx-refine">
+          <label class="sx-field"><span>Region</span>
+            <select id="imageRegion" class="sx-select" onchange="setRegion(this.value)">
               <optgroup label="British Columbia">
                 <option>BC — Vancouver</option>
                 <option>BC — Maple Ridge</option>
@@ -1997,15 +1951,15 @@
                 <option>YT — Whitehorse</option>
                 <option>NU — Iqaluit</option>
               </optgroup>
+            
             </select>
-          </div>
-          <button class="btn-search" id="imageSearchBtn" onclick="runImageSearch()">
-            ⌕ &nbsp;SOURCE IT
-          </button>
+          </label>
         </div>
       </div>
     </div>
-  </div>
+
+    <div class="history-bar sx-history" id="historyBar"></div>
+  </section>
 
   <!-- Loading -->
   <div class="loading-panel" id="loadingPanel">
@@ -2037,6 +1991,20 @@
   <!-- Results -->
   <div class="results" id="results"></div>
 
+
+  <!-- ─── ABOUT (compact, below results) ─── -->
+  <section class="sx-about">
+    <div class="sx-steps">
+      <div class="sx-step"><b>1</b><div><strong>Enter a part number</strong><span>or upload a nameplate photo.</span></div></div>
+      <div class="sx-step"><b>2</b><div><strong>AI searches the web</strong><span>manufacturer sites, distributor catalogs and spec sheets.</span></div></div>
+      <div class="sx-step"><b>3</b><div><strong>Get who to call</strong><span>your nearest Westlund branch, other distributors, specs and alternates.</span></div></div>
+    </div>
+    <a class="sx-takeoff" href="/takeoff">
+      <div><strong>Have drawings?</strong><span>Upload P&amp;IDs, isometrics or spool sheets and get a complete bill of materials.</span></div>
+      <em>Automated takeoffs →</em>
+    </a>
+    <p class="sx-industries">Built for mining &amp; resources · oil &amp; gas pipelines · refrigeration &amp; HVAC · commercial construction · water &amp; wastewater · power generation</p>
+  </section>
 </main>
 
 <footer class="site-footer">
@@ -2095,10 +2063,23 @@ let searchHistory = JSON.parse(localStorage.getItem('fieldline_history') || '[]'
 // ─── MODE SWITCH ─────────────────────────────────────────────────────────────
 function switchMode(mode) {
   currentMode = mode;
-  document.getElementById('tabText').classList.toggle('active', mode === 'text');
-  document.getElementById('tabImage').classList.toggle('active', mode === 'image');
-  document.getElementById('modeText').style.display = mode === 'text' ? 'flex' : 'none';
+  document.getElementById('modeText').style.display = mode === 'text' ? 'block' : 'none';
   document.getElementById('modeImage').style.display = mode === 'image' ? 'block' : 'none';
+  if (mode === 'text') document.getElementById('partInput').focus();
+}
+
+function toggleDetails() {
+  const row = document.getElementById('detailsRow');
+  const btn = document.getElementById('detailsToggle');
+  row.hidden = !row.hidden;
+  btn.textContent = row.hidden ? '+ Add details' : '− Hide details';
+  if (!row.hidden) document.getElementById('contextInput').focus();
+}
+
+// Region is shared by both search modes and remembered between visits
+function setRegion(value) {
+  ['regionSelect', 'imageRegion'].forEach(id => { const el = document.getElementById(id); if (el) el.value = value; });
+  try { localStorage.setItem('fieldline_region', value); } catch {}
 }
 
 // ─── CATEGORY SWITCHING ──────────────────────────────────────────────────────
@@ -2137,19 +2118,27 @@ const categoryOptions = {
   ],
 };
 
-function switchCategory(cat) {
-  currentCategory = cat;
-  document.getElementById('catValves').classList.toggle('active', cat === 'valves');
-  document.getElementById('catPipe').classList.toggle('active', cat === 'pipe');
-
+// One "Type" dropdown, grouped by category; the category is read from the group
+function buildTypeSelect() {
   const sel = document.getElementById('typeSelect');
-  sel.innerHTML = '';
-  categoryOptions[cat].forEach(opt => {
-    const o = document.createElement('option');
-    o.textContent = opt;
-    if (opt.startsWith('—')) o.value = '';
-    sel.appendChild(o);
+  sel.innerHTML = '<option value="">Any type</option>';
+  [['valves', 'Valves'], ['pipe', 'Pipe & Fittings']].forEach(([cat, label]) => {
+    const group = document.createElement('optgroup');
+    group.label = label;
+    categoryOptions[cat].filter(o => !o.startsWith('—')).forEach(opt => {
+      const o = document.createElement('option');
+      o.value = opt;
+      o.dataset.cat = cat;
+      o.textContent = opt === 'Other' ? (cat === 'valves' ? 'Other valve' : 'Other pipe / fitting') : opt;
+      group.appendChild(o);
+    });
+    sel.appendChild(group);
   });
+}
+
+function selectedCategory() {
+  const opt = document.getElementById('typeSelect').selectedOptions[0];
+  return (opt && opt.dataset.cat) || '';
 }
 
 // ─── IMAGE HANDLING ───────────────────────────────────────────────────────────
@@ -2225,7 +2214,13 @@ function addToHistory(query) {
 }
 
 renderHistory();
-switchCategory('valves'); // Initialize product type dropdown
+buildTypeSelect();
+if (window.innerWidth < 640) document.getElementById('partInput').placeholder = 'Part or model number';
+(function initRegion() {
+  let saved = null;
+  try { saved = localStorage.getItem('fieldline_region'); } catch {}
+  if (saved && [...document.getElementById('regionSelect').options].some(o => o.value === saved)) setRegion(saved);
+})();
 
 // ─── PRIVY AUTH ──────────────────────────────────────────────────────────────
 // We use Privy's REST-style OTP flow (works without React SDK).
@@ -2543,7 +2538,7 @@ async function runSearch() {
   const context = document.getElementById('contextInput').value.trim();
   const region = document.getElementById('regionSelect').value;
 
-  const payload = { mode: 'text', category: currentCategory, partNumber: partNum, productType, context, region };
+  const payload = { mode: 'text', category: selectedCategory(), partNumber: partNum, productType, context, region };
 
   addToHistory(partNum);
   document.getElementById('searchBtn').disabled = true;
@@ -3115,8 +3110,9 @@ function truncUrl(url) {
 }
 
 // ─── ENTER KEY ───────────────────────────────────────────────────────────────
-document.getElementById('partInput').addEventListener('keydown', e => {
-  if (e.key === 'Enter') runSearch();
+// (part number Enter is handled by the search form's submit)
+document.getElementById('imageNotes').addEventListener('keydown', e => {
+  if (e.key === 'Enter') runImageSearch();
 });
 document.getElementById('contextInput').addEventListener('keydown', e => {
   if (e.key === 'Enter') runSearch();
